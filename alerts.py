@@ -1,21 +1,17 @@
-# -*- coding: utf-8 -*-
-"""
-Telegram-уведомления.
-"""
+"""Telegram-уведомления."""
 
+import html
 import os
-from typing import Dict
+from typing import Dict  # noqa: UP035
 
 import requests
 
 
 def send_telegram(message: str) -> bool:
-    token = os.getenv("TELEGRAM_BOT_TOKEN", "")
-    chat_id = os.getenv("TELEGRAM_CHAT_ID", "")
-
+    token = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
+    chat_id = os.getenv("TELEGRAM_CHAT_ID", "").strip()
     if not token or not chat_id:
         return False
-
     try:
         response = requests.post(
             f"https://api.telegram.org/bot{token}/sendMessage",
@@ -32,19 +28,17 @@ def send_telegram(message: str) -> bool:
         return False
 
 
-def format_alert(symbol: str, result: Dict) -> str:
+def format_alert(symbol: str, r: Dict) -> str:
     return (
-        f"<b>⚠️ Возможное понижение: {symbol}</b>\n"
-        f"Score: <b>{result['bearish_score']:.0f}/100</b>\n"
-        f"Цена: <b>{result['price']:.6g}</b>\n\n"
-        f"Поддержка: <code>{result['support']:.6g}</code>\n"
-        f"Сопротивление: <code>{result['resistance']:.6g}</code>\n"
-        f"Вероятная нижняя граница: <code>{result['expected_down_level']:.6g}</code>\n"
-        f"Вероятная верхняя граница: <code>{result['expected_up_level']:.6g}</code>\n\n"
-        f"Стоп-лосс: <code>{result['stop_loss_level']:.6g}</code>\n"
-        f"Тейк-профит: <code>{result['take_profit_level']:.6g}</code>\n\n"
-        f"RSI: {result['rsi']:.1f}\n"
-        f"Изменение 24ч: {result['change_24h']:.2f}%\n"
-        f"Дисбаланс стакана: {result['book_imbalance']:.2f}\n\n"
-        f"<i>Причины:</i>\n{result['reasons']}"
+        f"<b>⚠️ Сигнал понижения: {html.escape(symbol)}</b>\n"
+        f"Score: <b>{r['bearish_score']:.0f}/100</b> (подтверждён закрытой свечой)\n"
+        f"Цена входа: <b>{r['price']:.6g}</b>\n\n"
+        f"Поддержка: <code>{r['support']:.6g}</code>\n"
+        f"Сопротивление: <code>{r['resistance']:.6g}</code>\n"
+        f"Цель 1: <code>{r['target_1']:.6g}</code>\n"
+        f"Цель 2: <code>{r['target_2']:.6g}</code>\n"
+        f"Отмена сценария: <code>{r['invalidation_level']:.6g}</code>\n\n"
+        f"RSI: {r['rsi']:.1f} | Изм. 24ч: {r['change_24h']:.2f}%\n"
+        f"Дисбаланс стакана: {r['book_imbalance']:.2f}\n\n"
+        f"<i>Причины:</i>\n{html.escape(r['reasons'])}"
     )

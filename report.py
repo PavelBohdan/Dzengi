@@ -1,285 +1,170 @@
 # -*- coding: utf-8 -*-
-"""
-Генератор HTML-дашборда из SQLite.
-"""
+"""Генератор HTML-дашборда (docs/index.html) из SQLite."""
 
+import html
+import math
 import sqlite3
+from contextlib import closing
+from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import unquote
 
 import pandas as pd
-import plotly.graph_objects as go
-from plotly.subplots import make_subplots
+
+import storage
 
 BASE_DIR = Path(__file__).resolve().parent
-DB_PATH = BASE_DIR / "monitor.db"
 OUTPUT_DIR = BASE_DIR / "docs"
 OUTPUT_FILE = OUTPUT_DIR / "index.html"
 
+FACTORS = [
+    ("f_trend", "Тренд"), ("f_momentum", "Импульс"), ("f_volume", "Объём"),
+    ("f_structure", "Структура"), ("f_orderbook", "Стакан"),
+    ("f_volatility", "Волатильность"), ("f_context", "Контекст BTC/ETH"),
+]
 
 
-def read_table(query: str, params: tuple = ()) -> pd.DataFrame:
-    with sqlite3.connect(DB_PATH) as conn:
+def fmt(value, spec=".6g", suffix=""):
+    if value is None or (isinstance(value, float) and math.isnan(value)):
+        return "—"
+    try:
+        return f"{value:{spec}}{suffix}"
+    except (TypeError, ValueError):
+        return html.escape(str(value))
+
+
+def read(query, params=()):
+    with closing(sqlite3.connect(storage.DB_PATH)) as conn:
         return pd.read_sql_query(query, conn, params=params)
 
 
 def build_report():
+    import plotly.graph_objects as go
+    from plotly.subplots import make_subplots
+
     OUTPUT_DIR.mkdir(exist_ok=True)
 
-    snapshots = read_table(
-        """
-        SELECT created_at, symbol, interval, price, bearish_score, signal,
-               support, resistance, expected_down_level, expected_up_level,
-               rsi, volume_spike, book_imbalance, change_24h, reasons
-        FROM analysis_snapshots
-        ORDER BY created_at DESC
-        """
+    snaps = read(
+        "SELECT * FROM analysis_snapshots WHERE price IS NOT NULL AND f_trend IS NOT NULL "
+        "ORDER BY created_at"
     )
-
-    signals = read_table(
-        """
-        SELECT position_id, created_at, symbol, interval, signal, bearish_score,
-               entry_price, expected_down_level, expected_up_level,
-               stop_loss_level, take_profit_level, status, reasons
-        FROM signals
-        ORDER BY created_at DESC
-        """
-    )
-
-    results = read_table(
-        """
-        SELECT r.position_id, r.checked_at, r.symbol, r.interval,
-               r.analysis_correct, r.entry_price, r.final_price,
-               r.price_change_pct, r.result_note,
-               s.bearish_score
-        FROM signal_results r
-        LEFT JOIN signals s ON s.position_id = r.position_id
-        ORDER BY r.checked_at DESC
-        """
-    )
-
-    if snapshots.empty:
-        html = "<h1>Нет данных для отчёта</h1>"
-        OUTPUT_FILE.write_text(html, encoding="utf-8")
+    if snaps.empty:
+        OUTPUT_FILE.write_text("<h1>Нет данных для отчёта</h1>", encoding="utf-8")
         return
 
-    latest = (
-        snapshots.sort_values("created_at")
-        .groupby("symbol", as_index=False)
-        .tail(1)
-    )
+    signals = read("SELECT * FROM signals WHERE target_1 IS NOT NULL ORDER BY created_at DESC")
+    results = read("SELECT * FROM signal_results WHERE bars_checked IS NOT NULL ORDER BY checked_at DESC LIMIT 50")
+    perf = storage.performance_by_group()
+    base = storage.baseline_rates()
+    total = storage.performance_report()
 
-    figures = []
+    latest = snaps.groupby("symbol", as_index=False).tail(1)
 
-    for symbol in latest["symbol"].unique():
-        data = snapshots[snapshots["symbol"] == symbol].sort_values("created_at")
-        clean_symbol = unquote(symbol)
-
-        fig = make_subplots(
-            rows=2,
-            cols=1,
-            shared_xaxes=True,
-            row_heights=[0.7, 0.3],
-            vertical_spacing=0.08,
+    cards, charts = "", ""
+    for _, r in latest.iterrows():
+        name = unquote(r["symbol"])
+        score = r["bearish_score"]
+        color = "#ef5350" if score >= 65 else "#ffa726" if score >= 45 else "#66bb6a"
+        cards += (
+            f'<div class="card"><h3>{html.escape(name)}</h3>'
+            f'<p class="big">{fmt(r["price"])}</p>'
+            f'<p class="big" style="color:{color}">{score:.0f}/100</p>'
+            f'<p>{html.escape(str(r["signal"]))}</p>'
+            f'<p>Подтверждён: {"да" if r["confirmed"] else "нет"} | RSI {fmt(r["rsi"], ".1f")}</p>'
+            f'<p class="muted">{html.escape(str(r["reasons"]))}</p></div>'
         )
 
-        fig.add_trace(
-            go.Scatter(
-                x=data["created_at"],
-                y=data["price"],
-                name="Цена",
-                line=dict(color="#1f77b4", width=2),
-            ),
-            row=1,
-            col=1,
+        data = snaps[snaps["symbol"] == r["symbol"]].tail(500)
+        x = pd.to_datetime(data["created_at"])
+
+        fig = make_subplots(rows=2, cols=1, shared_xaxes=True, row_heights=[0.65, 0.35], vertical_spacing=0.07)
+        fig.add_trace(go.Scatter(x=x, y=data["price"], name="Цена", line=dict(color="#42a5f5", width=2)), row=1, col=1)
+        fig.add_trace(go.Scatter(x=x, y=data["support"], name="Поддержка", line=dict(color="#66bb6a", dash="dot")), row=1, col=1)
+        fig.add_trace(go.Scatter(x=x, y=data["resistance"], name="Сопротивление", line=dict(color="#ffa726", dash="dot")), row=1, col=1)
+        fig.add_trace(go.Scatter(x=x, y=data["bearish_score"], name="Bearish score",
+                                 line=dict(color="#ef5350", width=2), fill="tozeroy",
+                                 fillcolor="rgba(239,83,80,0.15)"), row=2, col=1)
+        fig.update_yaxes(range=[0, 100], title_text="Score", row=2, col=1)
+        fig.update_layout(title=f"{name}: цена и риск понижения", height=560,
+                          template="plotly_dark", hovermode="x unified")
+        charts += f'<div class="chart">{fig.to_html(full_html=False, include_plotlyjs=False)}</div>'
+
+        values = [(label, r[col]) for col, label in FACTORS if r[col] is not None and not pd.isna(r[col])]
+        if values:
+            bar = go.Figure(go.Bar(x=[v for _, v in values], y=[l for l, _ in values], orientation="h",
+                                   marker_color="#ef5350"))
+            bar.update_layout(title=f"{name}: вклад факторов (0–1)", height=330,
+                              template="plotly_dark", xaxis=dict(range=[0, 1]))
+            charts += f'<div class="chart">{bar.to_html(full_html=False, include_plotlyjs=False)}</div>'
+
+    open_rows = ""
+    for _, s in signals[signals["status"] == "open"].iterrows():
+        open_rows += (
+            f"<tr><td>{html.escape(unquote(s['symbol']))}</td><td>{s['interval']}</td>"
+            f"<td>{fmt(s['bearish_score'], '.0f')}</td><td>{fmt(s['entry_price'])}</td>"
+            f"<td>{fmt(s['target_1'])}</td><td>{fmt(s['target_2'])}</td>"
+            f"<td>{fmt(s['invalidation_level'])}</td></tr>"
         )
 
-        fig.add_trace(
-            go.Scatter(
-                x=data["created_at"],
-                y=data["support"],
-                name="Поддержка",
-                line=dict(color="#2ca02c", dash="dot"),
-            ),
-            row=1,
-            col=1,
+    res_rows = ""
+    colors = {"yes": "#66bb6a", "no": "#ef5350", "timeout": "#ffa726", "ambiguous": "#9e9e9e"}
+    for _, s in results.iterrows():
+        c = colors.get(s["analysis_correct"], "#9e9e9e")
+        res_rows += (
+            f"<tr><td>{html.escape(unquote(s['symbol']))}</td><td>{s['interval']}</td>"
+            f"<td style='color:{c}'>{html.escape(str(s['analysis_correct']))}</td>"
+            f"<td>{fmt(s['entry_price'])}</td><td>{fmt(s['final_price'])}</td>"
+            f"<td>{fmt(s['price_change_pct'], '.2f', '%')}</td>"
+            f"<td>{fmt(s['max_drop_pct'], '.2f', '%')}</td><td>{fmt(s['max_rise_pct'], '.2f', '%')}</td>"
+            f"<td>{html.escape(str(s['result_note']))}</td></tr>"
         )
 
-        fig.add_trace(
-            go.Scatter(
-                x=data["created_at"],
-                y=data["resistance"],
-                name="Сопротивление",
-                line=dict(color="#ff7f0e", dash="dot"),
-            ),
-            row=1,
-            col=1,
-        )
+    perf_rows = ""
+    if not perf.empty:
+        merged = perf.merge(base, on=["symbol", "interval"], how="left")
+        for _, p in merged.iterrows():
+            decided = int(p["yes"] + p["no"] + p["timeout"])
+            win = p["yes"] / decided * 100 if decided else None
+            perf_rows += (
+                f"<tr><td>{html.escape(unquote(p['symbol']))}</td><td>{p['interval']}</td>"
+                f"<td>{int(p['yes'])}</td><td>{int(p['no'])}</td><td>{int(p['timeout'])}</td>"
+                f"<td>{int(p['ambiguous'])}</td><td>{fmt(win, '.1f', '%')}</td>"
+                f"<td>{fmt(p.get('baseline_win_rate'), '.1f', '%')}</td>"
+                f"<td>{fmt(p['avg_change_pct'], '.2f', '%')}</td></tr>"
+            )
 
-        fig.add_trace(
-            go.Scatter(
-                x=data["created_at"],
-                y=data["bearish_score"],
-                name="Bearish score",
-                line=dict(color="#d62728", width=2),
-                fill="tozeroy",
-                fillcolor="rgba(214,39,40,0.15)",
-            ),
-            row=2,
-            col=1,
-        )
-
-        fig.update_layout(
-            title=f"{clean_symbol}: цена и риск понижения",
-            height=650,
-            template="plotly_white",
-            hovermode="x unified",
-        )
-
-        fig.update_yaxes(title_text="Цена", row=1, col=1)
-        fig.update_yaxes(title_text="Score", range=[0, 100], row=2, col=1)
-
-        figures.append(fig.to_html(full_html=False, include_plotlyjs=False))
-
-    plotly_js = (
-        "https://cdn.plot.ly/plotly-2.35.2.min.js"
-    )
-
-    cards = ""
-
-    for _, row in latest.iterrows():
-        score = row["bearish_score"]
-        color = "#d62728" if score >= 65 else "#ff9800" if score >= 45 else "#2e7d32"
-        cards += f"""
-        <div class="card">
-            <h3>{unquote(row['symbol'])}</h3>
-            <p class="price">{row['price']:.6g}</p>
-            <p class="score" style="color:{color}">{score:.0f}/100</p>
-            <p>{row['signal']}</p>
-            <p>24ч: {row['change_24h']:.2f}%</p>
-            <p>RSI: {row['rsi']:.1f}</p>
-        </div>
-        """
-
-    open_signals = signals[signals["status"] == "open"]
-    signal_rows = ""
-
-    for _, row in open_signals.iterrows():
-        signal_rows += f"""
-        <tr>
-            <td>{unquote(row['symbol'])}</td>
-            <td>{row['interval']}</td>
-            <td>{row['bearish_score']:.0f}</td>
-            <td>{row['entry_price']:.6g}</td>
-            <td>{row['expected_down_level']:.6g}</td>
-            <td>{row['stop_loss_level']:.6g}</td>
-            <td>{row['status']}</td>
-        </tr>
-        """
-
-    result_rows = ""
-
-    for _, row in results.iterrows():
-        color = (
-            "#2e7d32" if row["analysis_correct"] == "yes"
-            else "#d62728" if row["analysis_correct"] == "no"
-            else "#9e9e9e"
-        )
-
-        result_rows += f"""
-        <tr>
-            <td>{unquote(row['symbol'])}</td>
-            <td>{row['interval']}</td>
-            <td style="color:{color}">{row['analysis_correct']}</td>
-            <td>{row['entry_price']:.6g}</td>
-            <td>{row['final_price']:.6g}</td>
-            <td>{row['price_change_pct']:.2f}%</td>
-            <td>{row['result_note']}</td>
-        </tr>
-        """
-
-    html = f"""
-    <!DOCTYPE html>
-    <html lang="ru">
-    <head>
-        <meta charset="UTF-8">
-        <meta name="viewport" content="width=device-width, initial-scale=1.0">
-        <title>Dzengi Bearish Monitor</title>
-        <script src="{plotly_js}"></script>
-        <style>
-            body {{
-                font-family: Arial, sans-serif;
-                background: #0f1115;
-                color: #e6e6e6;
-                margin: 0;
-                padding: 24px;
-            }}
-            h1 {{ color: #ffffff; }}
-            .grid {{
-                display: grid;
-                grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
-                gap: 16px;
-                margin-bottom: 28px;
-            }}
-            .card {{
-                background: #171a21;
-                border: 1px solid #2a2f3a;
-                border-radius: 12px;
-                padding: 18px;
-            }}
-            .price {{ font-size: 26px; font-weight: bold; }}
-            .score {{ font-size: 30px; font-weight: bold; }}
-            table {{
-                width: 100%;
-                border-collapse: collapse;
-                background: #171a21;
-                border-radius: 12px;
-                overflow: hidden;
-                margin-bottom: 28px;
-            }}
-            th, td {{
-                padding: 10px;
-                border-bottom: 1px solid #2a2f3a;
-                text-align: left;
-                font-size: 14px;
-            }}
-            th {{ background: #20242d; }}
-            .chart {{ background: #171a21; border-radius: 12px; padding: 10px; margin-bottom: 24px; }}
-        </style>
-    </head>
-    <body>
-        <h1>Dzengi Bearish Monitor</h1>
-        <div class="grid">{cards}</div>
-
-        <h2>Открытые сигналы</h2>
-        <table>
-            <thead>
-                <tr>
-                    <th>Символ</th><th>Таймфрейм</th><th>Score</th>
-                    <th>Вход</th><th>Цель</th><th>Отмена</th><th>Статус</th>
-                </tr>
-            </thead>
-            <tbody>{signal_rows}</tbody>
-        </table>
-
-        <h2>Результаты проверки</h2>
-        <table>
-            <thead>
-                <tr>
-                    <th>Символ</th><th>Таймфрейм</th><th>Результат</th>
-                    <th>Вход</th><th>Финальная цена</th><th>Изменение</th><th>Примечание</th>
-                </tr>
-            </thead>
-            <tbody>{result_rows}</tbody>
-        </table>
-
-        <h2>Графики</h2>
-        {''.join(f'<div class="chart">{figure}</div>' for figure in figures)}
-    </body>
-    </html>
-    """
-
-    OUTPUT_FILE.write_text(html, encoding="utf-8")
+    now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+    page = f"""<!DOCTYPE html>
+<html lang="ru"><head><meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Dzengi Bearish Monitor</title>
+<script src="https://cdn.plot.ly/plotly-2.35.2.min.js"></script>
+<style>
+body{{font-family:Arial,sans-serif;background:#0f1115;color:#e6e6e6;margin:0;padding:24px}}
+.grid{{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:16px;margin-bottom:28px}}
+.card{{background:#171a21;border:1px solid #2a2f3a;border-radius:12px;padding:18px}}
+.big{{font-size:26px;font-weight:bold;margin:6px 0}} .muted{{color:#9aa0aa;font-size:13px}}
+table{{width:100%;border-collapse:collapse;background:#171a21;margin-bottom:28px}}
+th,td{{padding:9px;border-bottom:1px solid #2a2f3a;text-align:left;font-size:13px}} th{{background:#20242d}}
+.chart{{background:#171a21;border-radius:12px;padding:8px;margin-bottom:20px}}
+</style></head><body>
+<h1>Dzengi Bearish Monitor</h1>
+<p class="muted">Обновлено: {now} | Win rate сигналов: {total['win_rate']}% (завершённых: {total['decided']}).
+Это не финансовая рекомендация.</p>
+<div class="grid">{cards}</div>
+<h2>Качество сигналов против случайного входа</h2>
+<table><thead><tr><th>Символ</th><th>ТФ</th><th>Верно</th><th>Ошибка</th><th>Без исхода</th>
+<th>Неоднозн.</th><th>Win rate</th><th>Baseline</th><th>Ср. изменение</th></tr></thead>
+<tbody>{perf_rows}</tbody></table>
+<h2>Открытые сигналы</h2>
+<table><thead><tr><th>Символ</th><th>ТФ</th><th>Score</th><th>Вход</th><th>Цель 1</th><th>Цель 2</th><th>Отмена</th></tr></thead>
+<tbody>{open_rows}</tbody></table>
+<h2>Последние результаты</h2>
+<table><thead><tr><th>Символ</th><th>ТФ</th><th>Итог</th><th>Вход</th><th>Финал</th><th>Изм.</th>
+<th>Макс. падение</th><th>Макс. рост</th><th>Примечание</th></tr></thead><tbody>{res_rows}</tbody></table>
+<h2>Графики</h2>{charts}
+</body></html>"""
+    OUTPUT_FILE.write_text(page, encoding="utf-8")
     print(f"HTML-отчёт создан: {OUTPUT_FILE}")
 
 

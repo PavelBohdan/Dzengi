@@ -1,116 +1,114 @@
 # -*- coding: utf-8 -*-
-"""Сохранение сигналов и проверка, подтвердился ли сценарий понижения."""
+"""Сохранение сигналов и честная проверка результата по закрытым свечам."""
 
 from datetime import datetime, timezone
-from typing import Dict, List
+from typing import Dict, List, Optional
 
-import pandas as pd
-
-from indicators import klines_to_dataframe
-from storage import (
-    close_signal,
-    get_open_signals,
-    save_signal,
-    save_signal_result,
-)
-
-INTERVAL_MINUTES = {
-    "1m": 1, "5m": 5, "15m": 15, "30m": 30,
-    "1h": 60, "4h": 240, "1d": 1440, "1w": 10080,
-}
+from indicators import closed_rows, klines_to_dataframe
+from storage import close_signal, get_open_signals, save_signal, save_signal_result
 
 
-def save_position(
-    symbol, signal, bearish_score, entry_price, support, resistance,
-    expected_down_level, expected_up_level, stop_loss_level, take_profit_level,
-    reasons, interval, evaluation_horizon_bars=12,
-) -> Dict:
-    now = datetime.now(timezone.utc)
+def save_position(result: Dict, horizon: int) -> Dict:
     position = {
-        "position_id": f"{symbol}_{interval}_{int(now.timestamp())}",
-        "created_at": now.isoformat(),
-        "symbol": symbol,
-        "interval": interval,
-        "signal": signal,
-        "bearish_score": bearish_score,
-        "entry_price": entry_price,
-        "support": support,
-        "resistance": resistance,
-        "expected_down_level": expected_down_level,
-        "expected_up_level": expected_up_level,
-        "stop_loss_level": stop_loss_level,
-        "take_profit_level": take_profit_level,
-        "reasons": reasons,
-        "evaluation_horizon_bars": evaluation_horizon_bars,
+        "position_id": f"{result['symbol']}_{result['interval']}_{result['candle_time']}",
+        "created_at": datetime.now(timezone.utc).isoformat(),
+        "symbol": result["symbol"],
+        "interval": result["interval"],
+        "candle_time": result["candle_time"],
+        "signal": result["signal"],
+        "bearish_score": result["bearish_score"],
+        "entry_price": result["price"],
+        "support": result["support"],
+        "resistance": result["resistance"],
+        "target_1": result["target_1"],
+        "target_2": result["target_2"],
+        "invalidation_level": result["invalidation_level"],
+        "reasons": result["reasons"],
+        "evaluation_horizon_bars": horizon,
         "status": "open",
     }
     save_signal(position)
     return position
 
 
-def _evaluate_one(client, pos: Dict):
+def _evaluate_one(client, pos: Dict) -> Optional[Dict]:
     horizon = int(pos.get("evaluation_horizon_bars") or 12)
-    minutes = INTERVAL_MINUTES.get(pos["interval"], 60)
+    signal_candle = int(pos["candle_time"])
 
-    klines = client.klines(symbol=pos["symbol"], interval=pos["interval"], limit=horizon + 5)
-    df = klines_to_dataframe(klines)
+    klines = client.klines(
+        symbol=pos["symbol"], interval=pos["interval"],
+        limit=horizon + 3, start_time=signal_candle + 1,
+    )
+    rows = closed_rows(klines, pos["interval"])
+    if not rows:
+        return None
 
-    created = pd.to_datetime(pos["created_at"], utc=True)
-    df = df[df["date"] > created - pd.Timedelta(minutes=minutes)].reset_index(drop=True)
+    df = klines_to_dataframe(rows)
+    # Только закрытые свечи СТРОГО после свечи сигнала, не больше горизонта
+    df = df[df["open_time"] > signal_candle].head(horizon).reset_index(drop=True)
     if df.empty:
         return None
 
     entry = float(pos["entry_price"])
-    target = float(pos["expected_down_level"])
-    stop = float(pos["stop_loss_level"])
+    target_1 = float(pos["target_1"])
+    target_2 = float(pos["target_2"])
+    invalidation = float(pos["invalidation_level"])
 
-    outcome, note = "pending", "Границы ещё не достигнуты"
-    for _, c in df.iterrows():
-        hit_down = c["low"] <= target
-        hit_stop = c["high"] >= stop
-        if hit_down and hit_stop:
-            outcome = "no"
-            note = "В одной свече достигнуты и цель, и отмена сценария (консервативно: ошибка)"
+    outcome, event_idx, note = None, None, ""
+    for i, c in df.iterrows():
+        hit_t, hit_s = c["low"] <= target_1, c["high"] >= invalidation
+        if hit_t and hit_s:
+            outcome, event_idx = "ambiguous", i
+            note = "Цель и отмена в одной свече: порядок неизвестен, в точность не входит"
             break
-        if hit_down:
-            outcome, note = "yes", "Цена достигла нижней границы"
+        if hit_t:
+            outcome, event_idx, note = "yes", i, "Цена достигла цели 1 до отмены сценария"
             break
-        if hit_stop:
-            outcome, note = "no", "Цена достигла уровня отмены сценария"
+        if hit_s:
+            outcome, event_idx, note = "no", i, "Цена достигла уровня отмены до цели 1"
             break
 
-    bars = len(df)
-    if outcome == "pending" and bars >= horizon:
-        outcome, note = "no", "Горизонт проверки истёк, нижняя граница не достигнута"
+    if outcome is None:
+        if len(df) < horizon:
+            return None  # ещё pending
+        outcome, note = "timeout", "За горизонт цель 1 и отмена не достигнуты"
 
-    final_price = float(df["close"].iloc[-1])
-    result = {
+    sub = df.iloc[: event_idx + 1] if event_idx is not None else df
+    low, high = float(sub["low"].min()), float(sub["high"].max())
+    final_price = float(sub["close"].iloc[-1])
+
+    return {
         "position_id": pos["position_id"],
         "checked_at": datetime.now(timezone.utc).isoformat(),
         "symbol": pos["symbol"],
         "interval": pos["interval"],
         "analysis_correct": outcome,
         "entry_price": entry,
-        "lowest_price": float(df["low"].min()),
-        "highest_price": float(df["high"].max()),
+        "lowest_price": low,
+        "highest_price": high,
         "final_price": final_price,
         "price_change_pct": (final_price / entry - 1) * 100,
-        "bars_checked": bars,
+        "bars_checked": len(df),
+        "bars_to_event": (event_idx + 1) if event_idx is not None else None,
+        "max_drop_pct": (entry - low) / entry * 100,
+        "max_rise_pct": (high - entry) / entry * 100,
+        "hit_target_2": int(outcome == "yes" and low <= target_2),
         "result_note": note,
     }
-    return result
 
 
 def evaluate_open_positions(client) -> List[Dict]:
-    """Проверяет открытые сигналы. Завершённые пишет в signal_results и закрывает."""
     finished = []
     for pos in get_open_signals():
+        if pos.get("candle_time") is None or pos.get("target_1") is None:
+            close_signal(pos["position_id"], "legacy")  # сигнал старого формата
+            continue
         try:
             result = _evaluate_one(client, pos)
         except Exception as error:
             print(f"Ошибка проверки {pos['position_id']}: {error}")
             continue
-        if result is None or result["analysis_correct"] == "pending":
+        if result is None:
             continue
         save_signal_result(result)
         close_signal(pos["position_id"], "closed")

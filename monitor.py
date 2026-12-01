@@ -1,13 +1,10 @@
 # -*- coding: utf-8 -*-
 """
-Dzengi Bearish Monitor.
-
-Анализирует данные Dzengi, сигнализирует о возможном понижении,
-сохраняет всё в SQLite (monitor.db) и проверяет прошлые сигналы.
+Dzengi Bearish Monitor (v2).
 
 Запуск:
-    python monitor.py          # бесконечный цикл (Ctrl+C для остановки)
-    RUN_ONCE=true python monitor.py   # один проход (для GitHub Actions)
+    python monitor.py                 # бесконечный цикл (Ctrl+C для остановки)
+    RUN_ONCE=true python monitor.py   # один проход (GitHub Actions)
 """
 
 import json
@@ -21,21 +18,26 @@ from dotenv import load_dotenv
 
 from alerts import format_alert, send_telegram
 from dzengi_client import DzengiClient
-from indicators import analyze_symbol, klines_to_dataframe
+from indicators import (
+    analyze_symbol,
+    closed_rows,
+    finalize_score,
+    klines_to_dataframe,
+    market_context,
+)
 from positions import evaluate_open_positions, save_position
 from report import build_report
 from storage import (
     has_open_signal,
     init_db,
-    load_snapshots,
     performance_report,
+    recent_book_imbalances,
     save_klines,
     save_snapshot,
 )
 
 BASE_DIR = Path(__file__).resolve().parent
 CONFIG_PATH = BASE_DIR / "config.json"
-CHARTS_DIR = BASE_DIR / "charts"
 
 
 def env(name, default=None):
@@ -57,119 +59,77 @@ def signal_label(score: float, threshold: float) -> str:
     return "НЕТ ВЫРАЖЕННОГО СИГНАЛА"
 
 
-def make_chart(symbol: str) -> None:
-    df = load_snapshots(symbol)
-    if df.empty:
-        return
+def collect(client: DzengiClient, symbol: str, settings: dict) -> dict:
+    interval = settings["interval"]
+    klines = client.klines(symbol=symbol, interval=interval, limit=settings["limit"])
 
-    import matplotlib
-    matplotlib.use("Agg")
-    import matplotlib.pyplot as plt
+    rows = closed_rows(klines, interval)      # только закрытые свечи
+    save_klines(symbol, interval, rows)
+    df = klines_to_dataframe(rows)
 
-    df["created_at"] = df["created_at"].astype("datetime64[ns, UTC]") if False else df["created_at"]
-    CHARTS_DIR.mkdir(exist_ok=True)
-    name = unquote(symbol).replace("/", "_")
-
-    fig, ax1 = plt.subplots(figsize=(12, 6))
-    ax1.plot(range(len(df)), df["price"], color="#1f77b4", linewidth=1.5)
-    ax1.set_ylabel("Цена")
-    ax1.grid(True, alpha=0.25)
-
-    ax2 = ax1.twinx()
-    ax2.plot(range(len(df)), df["bearish_score"], color="#d62728", linewidth=1.8)
-    ax2.set_ylabel("Bearish score")
-    ax2.set_ylim(0, 100)
-
-    plt.title(f"{unquote(symbol)}: цена и риск понижения")
-    fig.tight_layout()
-    fig.savefig(CHARTS_DIR / f"{name}.png", dpi=140)
-    plt.close(fig)
-
-
-def analyze(client: DzengiClient, symbol: str, settings: dict):
-    klines = client.klines(symbol=symbol, interval=settings["interval"], limit=settings["limit"])
-    save_klines(symbol, settings["interval"], klines)
-
-    df = klines_to_dataframe(klines)
     order_book = client.order_book(symbol, limit=100)
     ticker = client.ticker_24h(symbol)
+    recent = recent_book_imbalances(symbol, int(settings.get("book_smoothing_snapshots", 2)))
 
-    result = analyze_symbol(df, order_book, ticker, settings)
+    result = analyze_symbol(df, order_book, ticker, settings, recent)
     result["symbol"] = symbol
     result["date"] = datetime.now(timezone.utc).isoformat()
-    result["interval"] = settings["interval"]
+    result["interval"] = interval
     return result
 
 
 def run_cycle(client, symbols, settings, threshold, horizon):
-    telegram_enabled = settings.get("telegram_enabled", True)
-
+    results = []
     for symbol in symbols:
         try:
-            result = analyze(client, symbol, settings)
-            result["signal"] = signal_label(result["bearish_score"], threshold)
-            save_snapshot(result)
-
-            print(
-                f"{result['date']} | {unquote(symbol)} | цена {result['price']:.6g} | "
-                f"score {result['bearish_score']:.0f} | {result['signal']}"
-            )
-            print(
-                f"  Поддержка {result['support']:.6g} | Сопротивление {result['resistance']:.6g} | "
-                f"Нижняя граница {result['expected_down_level']:.6g} | "
-                f"Верхняя граница {result['expected_up_level']:.6g} | "
-                f"Отмена сценария {result['stop_loss_level']:.6g}"
-            )
-            print(f"  Причины: {result['reasons']}\n")
-
-            if result["bearish_score"] >= threshold * 0.7 and not has_open_signal(symbol):
-                save_position(
-                    symbol=symbol,
-                    signal=result["signal"],
-                    bearish_score=result["bearish_score"],
-                    entry_price=result["price"],
-                    support=result["support"],
-                    resistance=result["resistance"],
-                    expected_down_level=result["expected_down_level"],
-                    expected_up_level=result["expected_up_level"],
-                    stop_loss_level=result["stop_loss_level"],
-                    take_profit_level=result["take_profit_level"],
-                    reasons=result["reasons"],
-                    interval=result["interval"],
-                    evaluation_horizon_bars=horizon,
-                )
-
-            if telegram_enabled and result["bearish_score"] >= threshold:
-                send_telegram(format_alert(unquote(symbol), result))
-
+            results.append(collect(client, symbol, settings))
         except Exception as error:
             print(f"Ошибка анализа {symbol}: {error}")
 
-    try:
-        finished = evaluate_open_positions(client)
-        for r in finished:
-            print(
-                f"Проверка сигнала {unquote(r['symbol'])}: {r['analysis_correct']} | "
-                f"изменение {r['price_change_pct']:.2f}% | {r['result_note']}"
-            )
-        report = performance_report()
+    context = market_context(results, settings)
+
+    for r in results:
+        finalize_score(r, context)
+        r["signal"] = signal_label(r["bearish_score"], threshold)
+        save_snapshot(r)
+
+        name = unquote(r["symbol"])
         print(
-            f"Точность завершённых сигналов: {report['accuracy']}% "
-            f"({report['correct']} верных из {report['correct'] + report['incorrect']})"
+            f"{r['date']} | {name} | цена {r['price']:.6g} | score {r['bearish_score']:.0f} "
+            f"(core {r['core_score']:.0f}) | {r['signal']} | подтверждён: {bool(r['confirmed'])}"
+        )
+        print(
+            f"  Поддержка {r['support']:.6g} | Сопротивление {r['resistance']:.6g} | "
+            f"Цель 1 {r['target_1']:.6g} | Цель 2 {r['target_2']:.6g} | "
+            f"Отмена {r['invalidation_level']:.6g}"
+        )
+        print(f"  Причины: {r['reasons']}\n")
+
+        if r["bearish_score"] >= threshold and r["confirmed"] and not has_open_signal(r["symbol"]):
+            save_position(r, horizon)
+            print(f"  >>> Открыт сигнал по {name}\n")
+            if settings.get("telegram_enabled", True):
+                send_telegram(format_alert(name, r))
+
+    try:
+        for res in evaluate_open_positions(client):
+            print(
+                f"Проверка сигнала {unquote(res['symbol'])}: {res['analysis_correct']} | "
+                f"изменение {res['price_change_pct']:.2f}% | {res['result_note']}"
+            )
+        rep = performance_report()
+        print(
+            f"Итоги: верных {rep['yes']}, ошибочных {rep['no']}, "
+            f"без исхода {rep['timeout']}, неоднозначных {rep['ambiguous']} | "
+            f"win rate {rep['win_rate']}%"
         )
     except Exception as error:
         print(f"Ошибка проверки позиций: {error}")
 
-    for symbol in symbols:
-        try:
-            make_chart(symbol)
-        except Exception as error:
-            print(f"Ошибка графика {symbol}: {error}")
     try:
         build_report()
     except Exception as error:
         print(f"Ошибка генерации HTML-отчёта: {error}")
-
 
 
 def main():

@@ -1,17 +1,24 @@
 {
   "symbols": [
     "BTC%2FUSD_LEVERAGE",
-    "ETH%2FUSD_LEVERAGE"
+    "ETH%2FUSD_LEVERAGE",
+    "LTC%2FUSD_LEVERAGE",
+    "BCH%2FUSD_LEVERAGE"
+
   ],
-  "interval": "4h",
+  "interval": "1h",
   "limit": 300,
   "alert_threshold": 65,
   "support_resistance_lookback": 120,
-  "volume_spike_multiplier": 1.8,
-  "rsi_oversold": 35,
-  "rsi_overbought": 70,
   "min_history_bars": 60,
-  "telegram_enabled": true,
-  "save_history": true,
-  "evaluation_horizon_bars": 12
+  "target_atr_mult": 1.5,
+  "target2_atr_mult": 3.0,
+  "invalidation_atr_mult": 1.5,
+  "max_spread_pct": 0.3,
+  "context_core_threshold": 60,
+  "book_smoothing_snapshots": 2,
+  "evaluation_horizon_bars": 12,
+  "check_interval_seconds": 300,
+  "run_once": false,
+  "telegram_enabled": true
 }
