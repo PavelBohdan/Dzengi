@@ -1,6 +1,9 @@
 {
-  "symbols": ["BTC/USD", "ETH/USD"],
-  "interval": "1h",
+  "symbols": [
+    "BTC%2FUSD_LEVERAGE",
+    "ETH%2FUSD_LEVERAGE"
+  ],
+  "interval": "4h",
   "limit": 300,
   "alert_threshold": 65,
   "support_resistance_lookback": 120,

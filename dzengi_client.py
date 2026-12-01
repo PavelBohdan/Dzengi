@@ -2,24 +2,21 @@
 """
 Клиент Dzengi REST API.
 
-Использует публичные рыночные данные:
-- /api/v1/exchangeInfo
-- /api/v1/klines
-- /api/v1/depth
-- /api/v1/ticker/24hr
-- /api/v1/time
+Важно: Dzengi ожидает символ в URL-encoded формате:
+BTC/USD -> BTC%2FUSD
+ETH/USD -> ETH%2FUSD
 
-Приватные запросы подписываются HMAC-SHA256.
-Проверь актуальную схему подписи в Swagger:
-https://apitradedoc.dzengi.com/swagger-ui.html#/
+В .env можно указывать обычный формат:
+DZENGI_SYMBOLS=BTC/USD,ETH/USD
+
+Клиент сам преобразует его в BTC%2FUSD и ETH%2FUSD.
 """
 
 import hashlib
 import hmac
 import os
 import time
-from typing import Any, Dict, Optional  # noqa: UP035
-from urllib.parse import urlencode
+from typing import Any, Dict, Optional
 
 import requests
 
@@ -32,7 +29,11 @@ class DzengiClient:
         api_secret: Optional[str] = None,
         timeout: int = 20,
     ):
-        self.base_url = (base_url or os.getenv("DZENGI_BASE_URL", "https://api-adapter.dzengi.com")).rstrip("/")
+        self.base_url = (
+            base_url
+            or os.getenv("DZENGI_BASE_URL", "https://api-adapter.dzengi.com")
+        ).rstrip("/")
+
         self.api_key = api_key or os.getenv("DZENGI_API_KEY", "")
         self.api_secret = api_secret or os.getenv("DZENGI_API_SECRET", "")
         self.timeout = timeout
@@ -42,10 +43,14 @@ class DzengiClient:
     def now_ms() -> int:
         return int(time.time() * 1000)
 
-    def _sign(self, params: Dict[str, Any]) -> str:
+    @staticmethod
+    def normalize_symbol(symbol: str) -> str:
+        return symbol.strip().replace("/", "%2F")
+
+    def _sign(self, query: str) -> str:
         if not self.api_secret:
             raise ValueError("DZENGI_API_SECRET не задан в .env")
-        query = urlencode(params, doseq=True)
+
         return hmac.new(
             self.api_secret.encode("utf-8"),
             query.encode("utf-8"),
@@ -61,20 +66,40 @@ class DzengiClient:
     ) -> Any:
         params = dict(params or {})
 
+        if "symbol" in params:
+            params["symbol"] = self.normalize_symbol(params["symbol"])
+
+        query_parts = []
+        for key, value in params.items():
+            if value is None:
+                continue
+            query_parts.append(f"{key}={value}")
+
+        query = "&".join(query_parts)
         headers = {}
+
         if signed:
             if not self.api_key:
                 raise ValueError("DZENGI_API_KEY не задан в .env")
-            params.setdefault("timestamp", self.now_ms())
-            params.setdefault("recvWindow", 5000)
-            params["signature"] = self._sign(params)
+
+            timestamp = self.now_ms()
+            recv_window = 5000
+
+            base_query = f"timestamp={timestamp}&recvWindow={recv_window}"
+            if query:
+                base_query = f"{query}&{base_query}"
+
+            signature = self._sign(base_query)
+            query = f"{base_query}&signature={signature}"
             headers["X-MBX-APIKEY"] = self.api_key
 
         url = f"{self.base_url}{path}"
+        if query:
+            url = f"{url}?{query}"
+
         response = self.session.request(
             method=method,
             url=url,
-            params=params,
             headers=headers,
             timeout=self.timeout,
         )
@@ -91,7 +116,7 @@ class DzengiClient:
 
     def server_time(self) -> int:
         data = self._request("GET", "/api/v1/time")
-        return int(data["payload"]["serverTime"])
+        return int(data["serverTime"])
 
     def exchange_info(self) -> Dict[str, Any]:
         return self._request("GET", "/api/v1/exchangeInfo")
@@ -109,13 +134,21 @@ class DzengiClient:
             "interval": interval,
             "limit": limit,
         }
+
         if start_time:
             params["startTime"] = start_time
         if end_time:
             params["endTime"] = end_time
 
         data = self._request("GET", "/api/v1/klines", params=params)
-        return data.get("payload", [])
+
+        if isinstance(data, list):
+            return data
+
+        if isinstance(data, dict):
+            return data.get("payload", data.get("data", []))
+
+        return []
 
     def order_book(self, symbol: str, limit: int = 100) -> Dict[str, Any]:
         data = self._request(

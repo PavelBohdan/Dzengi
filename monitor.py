@@ -245,8 +245,7 @@ def main():
                 settings.get("check_interval_seconds", 300)
             )
         )
-
-        time.sleep(check_interval)
+        break
 
 
 if __name__ == "__main__":
