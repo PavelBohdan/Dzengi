@@ -1,0 +1,14 @@
+{
+  "symbols": ["BTC/USD", "ETH/USD"],
+  "interval": "1h",
+  "limit": 300,
+  "alert_threshold": 65,
+  "support_resistance_lookback": 120,
+  "volume_spike_multiplier": 1.8,
+  "rsi_oversold": 35,
+  "rsi_overbought": 70,
+  "min_history_bars": 60,
+  "telegram_enabled": true,
+  "save_history": true,
+  "evaluation_horizon_bars": 12
+}
