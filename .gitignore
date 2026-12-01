@@ -164,3 +164,4 @@ cython_debug/
 
 # file with ASPU settings
 tests/data/module_settings/module_settings_base.yaml
+/charts/

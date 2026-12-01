@@ -1,45 +1,34 @@
 # -*- coding: utf-8 -*-
-"""
-Журнал торговых позиций и оценка качества сигналов.
+"""Сохранение сигналов и проверка, подтвердился ли сценарий понижения."""
 
-Инструмент сохраняет:
-- сигнал анализа;
-- цену в момент сигнала;
-- предполагаемые границы;
-- stop loss и take profit;
-- фактическую цену позже;
-- результат: сигнал оказался верным, ошибочным или ещё не завершён.
-"""
-
-import os
 from datetime import datetime, timezone
-from pathlib import Path
-from typing import Dict, Optional
+from typing import Dict, List
 
 import pandas as pd
 
-POSITIONS_PATH = Path(__file__).resolve().parent / "positions.csv"
-EVALUATIONS_PATH = Path(__file__).resolve().parent / "signal_results.csv"
+from indicators import klines_to_dataframe
+from storage import (
+    close_signal,
+    get_open_signals,
+    save_signal,
+    save_signal_result,
+)
+
+INTERVAL_MINUTES = {
+    "1m": 1, "5m": 5, "15m": 15, "30m": 30,
+    "1h": 60, "4h": 240, "1d": 1440, "1w": 10080,
+}
 
 
 def save_position(
-    symbol: str,
-    signal: str,
-    bearish_score: float,
-    entry_price: float,
-    support: float,
-    resistance: float,
-    expected_down_level: float,
-    expected_up_level: float,
-    stop_loss_level: float,
-    take_profit_level: float,
-    reasons: str,
-    interval: str,
-    evaluation_horizon_bars: int = 12,
+    symbol, signal, bearish_score, entry_price, support, resistance,
+    expected_down_level, expected_up_level, stop_loss_level, take_profit_level,
+    reasons, interval, evaluation_horizon_bars=12,
 ) -> Dict:
-    row = {
-        "position_id": f"{symbol}_{int(datetime.now(timezone.utc).timestamp())}",
-        "created_at": datetime.now(timezone.utc).isoformat(),
+    now = datetime.now(timezone.utc)
+    position = {
+        "position_id": f"{symbol}_{interval}_{int(now.timestamp())}",
+        "created_at": now.isoformat(),
         "symbol": symbol,
         "interval": interval,
         "signal": signal,
@@ -54,230 +43,76 @@ def save_position(
         "reasons": reasons,
         "evaluation_horizon_bars": evaluation_horizon_bars,
         "status": "open",
-        "checked_at": "",
-        "lowest_price": "",
-        "highest_price": "",
-        "final_price": "",
-        "price_change_pct": "",
-        "hit_stop_loss": False,
-        "hit_take_profit": False,
-        "reached_down_level": False,
-        "reached_up_level": False,
-        "analysis_correct": "",
-        "result_note": ""
     }
-
-    new = pd.DataFrame([row])
-
-    if POSITIONS_PATH.exists():
-        old = pd.read_csv(POSITIONS_PATH)
-        combined = pd.concat([old, new], ignore_index=True)
-    else:
-        combined = new
-
-    combined.to_csv(POSITIONS_PATH, index=False)
-    return row
+    save_signal(position)
+    return position
 
 
-def evaluate_open_positions(
-    client,
-    settings: dict,
-    evaluation_horizon_bars: Optional[int] = None,
-):
-    """
-    Проверяет открытые позиции по актуальным данным Dzengi.
+def _evaluate_one(client, pos: Dict):
+    horizon = int(pos.get("evaluation_horizon_bars") or 12)
+    minutes = INTERVAL_MINUTES.get(pos["interval"], 60)
 
-    Логика:
-    - если цена достигла expected_down_level или stop loss, сигнал считается верным;
-    - если цена достигла expected_up_level или take profit, сигнал считается ошибочным;
-    - если ничего не произошло, позиция остаётся открытой.
-    """
+    klines = client.klines(symbol=pos["symbol"], interval=pos["interval"], limit=horizon + 5)
+    df = klines_to_dataframe(klines)
 
-    if not POSITIONS_PATH.exists():
-        return pd.DataFrame()
-
-    positions = pd.read_csv(POSITIONS_PATH)
-
-    if positions.empty:
-        return pd.DataFrame()
-
-    open_positions = positions[positions["status"] == "open"].copy()
-
-    if open_positions.empty:
-        return pd.DataFrame()
-
-    results = []
-
-    for _, position in open_positions.iterrows():
-        symbol = position["symbol"]
-        horizon = int(
-            evaluation_horizon_bars
-            or position.get("evaluation_horizon_bars", 12)
-        )
-
-        try:
-            klines = client.klines(
-                symbol=symbol,
-                interval=position["interval"],
-                limit=horizon + 1,
-            )
-        except Exception as error:
-            results.append({
-                "position_id": position["position_id"],
-                "symbol": symbol,
-                "status": "error",
-                "result_note": f"Не удалось получить свечи: {error}"
-            })
-            continue
-
-        if not klines:
-            continue
-
-        df = klines_to_dataframe_local(klines)
-        if df.empty:
-            continue
-
-        created_at = pd.to_datetime(position["created_at"], utc=True, errors="coerce")
-        df = df[df["date"] >= created_at]
-
-        if df.empty:
-            continue
-
-        entry_price = float(position["entry_price"])
-        lowest_price = float(df["low"].min())
-        highest_price = float(df["high"].max())
-        final_price = float(df["close"].iloc[-1])
-        price_change_pct = (final_price / entry_price - 1) * 100
-
-        expected_down = float(position["expected_down_level"])
-        expected_up = float(position["expected_up_level"])
-        stop_loss = float(position["stop_loss_level"])
-        take_profit = float(position["take_profit_level"])
-
-        reached_down = lowest_price <= expected_down
-        reached_up = highest_price >= expected_up
-        hit_stop = lowest_price <= stop_loss
-        hit_take_profit = highest_price >= take_profit
-
-        if hit_stop or reached_down:
-            analysis_correct = "yes"
-            status = "closed"
-            note = "Цена достигла нижней границы или stop loss"
-        elif hit_take_profit or reached_up:
-            analysis_correct = "no"
-            status = "closed"
-            note = "Цена достигла верхней границы или take profit"
-        else:
-            analysis_correct = "pending"
-            status = "open"
-            note = "Границы ещё не достигнуты"
-
-        result = {
-            "position_id": position["position_id"],
-            "created_at": position["created_at"],
-            "checked_at": datetime.now(timezone.utc).isoformat(),
-            "symbol": symbol,
-            "interval": position["interval"],
-            "signal": position["signal"],
-            "bearish_score": position["bearish_score"],
-            "entry_price": entry_price,
-            "lowest_price": lowest_price,
-            "highest_price": highest_price,
-            "final_price": final_price,
-            "price_change_pct": price_change_pct,
-            "expected_down_level": expected_down,
-            "expected_up_level": expected_up,
-            "stop_loss_level": stop_loss,
-            "take_profit_level": take_profit_level if False else take_profit,
-            "hit_stop_loss": hit_stop,
-            "hit_take_profit": hit_take_profit,
-            "reached_down_level": reached_down,
-            "reached_up_level": reached_up,
-            "analysis_correct": analysis_correct,
-            "status": status,
-            "result_note": note
-        }
-
-        results.append(result)
-
-        mask = positions["position_id"] == position["position_id"]
-        for key in [
-            "checked_at", "lowest_price", "highest_price", "final_price",
-            "price_change_pct", "hit_stop_loss", "hit_take_profit",
-            "reached_down_level", "reached_up_level",
-            "analysis_correct", "status", "result_note"
-        ]:
-            positions.loc[mask, key] = result[key]
-
-    positions.to_csv(POSITIONS_PATH, index=False)
-
-    if results:
-        new_results = pd.DataFrame(results)
-        if EVALUATIONS_PATH.exists():
-            old_results = pd.read_csv(EVALUATIONS_PATH)
-            all_results = pd.concat([old_results, new_results], ignore_index=True)
-        else:
-            all_results = new_results
-        all_results.to_csv(EVALUATIONS_PATH, index=False)
-
-    return pd.DataFrame(results)
-
-
-def klines_to_dataframe_local(rows):
-    columns = [
-        "open_time", "open", "high", "low", "close",
-        "volume", "close_time", "quote_volume", "trades",
-        "taker_buy_base", "taker_buy_quote", "ignore"
-    ]
-
-    df = pd.DataFrame(rows, columns=columns[: len(rows[0])] if rows else columns)
-
-    if "close_time" not in df.columns:
-        df["close_time"] = None
-    if "quote_volume" not in df.columns:
-        df["quote_volume"] = df["volume"]
-    if "trades" not in df.columns:
-        df["trades"] = 0
-
-    for col in ["open", "high", "low", "close", "volume", "quote_volume"]:
-        df[col] = pd.to_numeric(df[col], errors="coerce")
-
-    df["date"] = pd.to_datetime(df["open_time"], unit="ms", utc=True, errors="coerce")
-    return df.sort_values("date").reset_index(drop=True)
-
-
-def performance_report():
-    if not EVALUATIONS_PATH.exists():
-        return {
-            "total_checked": 0,
-            "correct": 0,
-            "incorrect": 0,
-            "pending": 0,
-            "accuracy": 0.0
-        }
-
-    df = pd.read_csv(EVALUATIONS_PATH)
-
+    created = pd.to_datetime(pos["created_at"], utc=True)
+    df = df[df["date"] > created - pd.Timedelta(minutes=minutes)].reset_index(drop=True)
     if df.empty:
-        return {
-            "total_checked": 0,
-            "correct": 0,
-            "incorrect": 0,
-            "pending": 0,
-            "accuracy": 0.0
-        }
+        return None
 
-    correct = int((df["analysis_correct"] == "yes").sum())
-    incorrect = int((df["analysis_correct"] == "no").sum())
-    pending = int((df["analysis_correct"] == "pending").sum())
-    total = correct + incorrect
+    entry = float(pos["entry_price"])
+    target = float(pos["expected_down_level"])
+    stop = float(pos["stop_loss_level"])
 
-    accuracy = correct / total * 100 if total else 0.0
+    outcome, note = "pending", "Границы ещё не достигнуты"
+    for _, c in df.iterrows():
+        hit_down = c["low"] <= target
+        hit_stop = c["high"] >= stop
+        if hit_down and hit_stop:
+            outcome = "no"
+            note = "В одной свече достигнуты и цель, и отмена сценария (консервативно: ошибка)"
+            break
+        if hit_down:
+            outcome, note = "yes", "Цена достигла нижней границы"
+            break
+        if hit_stop:
+            outcome, note = "no", "Цена достигла уровня отмены сценария"
+            break
 
-    return {
-        "total_checked": len(df),
-        "correct": correct,
-        "incorrect": incorrect,
-        "pending": pending,
-        "accuracy": round(accuracy, 2)
+    bars = len(df)
+    if outcome == "pending" and bars >= horizon:
+        outcome, note = "no", "Горизонт проверки истёк, нижняя граница не достигнута"
+
+    final_price = float(df["close"].iloc[-1])
+    result = {
+        "position_id": pos["position_id"],
+        "checked_at": datetime.now(timezone.utc).isoformat(),
+        "symbol": pos["symbol"],
+        "interval": pos["interval"],
+        "analysis_correct": outcome,
+        "entry_price": entry,
+        "lowest_price": float(df["low"].min()),
+        "highest_price": float(df["high"].max()),
+        "final_price": final_price,
+        "price_change_pct": (final_price / entry - 1) * 100,
+        "bars_checked": bars,
+        "result_note": note,
     }
+    return result
+
+
+def evaluate_open_positions(client) -> List[Dict]:
+    """Проверяет открытые сигналы. Завершённые пишет в signal_results и закрывает."""
+    finished = []
+    for pos in get_open_signals():
+        try:
+            result = _evaluate_one(client, pos)
+        except Exception as error:
+            print(f"Ошибка проверки {pos['position_id']}: {error}")
+            continue
+        if result is None or result["analysis_correct"] == "pending":
+            continue
+        save_signal_result(result)
+        close_signal(pos["position_id"], "closed")
+        finished.append(result)
+    return finished
