@@ -10,7 +10,7 @@ permissions:
 
 concurrency:
   group: dzengi-monitor
-  cancel-in-progress: false
+  cancel-in-progress: true
 
 jobs:
   monitor:
@@ -20,6 +20,9 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: ${{ github.ref }}
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -46,16 +49,28 @@ jobs:
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
         run: python monitor.py
 
-      - name: Commit and push results
+      - name: Commit and force-update monitor database
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add monitor.db site/index.html charts || true
+
+          git add monitor.db docs/index.html || true
 
           if git diff --cached --quiet; then
             echo "Нет изменений для коммита"
-          else
-            git commit -m "Update monitor report [skip ci]"
-            git pull --rebase origin ${{ github.ref_name }}
-            git push origin HEAD:${{ github.ref_name }}
+            exit 0
           fi
+
+          git commit -m "Update monitor data [skip ci]"
+
+          git fetch origin
+          git reset --soft origin/${{ github.ref_name }}
+          git add monitor.db docs/index.html || true
+
+          if git diff --cached --quiet; then
+            echo "Нет изменений после обновления"
+            exit 0
+          fi
+
+          git commit -m "Update monitor data [skip ci]"
+          git push origin HEAD:${{ github.ref_name }}
