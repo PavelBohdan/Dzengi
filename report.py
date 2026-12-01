@@ -13,8 +13,9 @@ from plotly.subplots import make_subplots
 
 BASE_DIR = Path(__file__).resolve().parent
 DB_PATH = BASE_DIR / "monitor.db"
-OUTPUT_DIR = BASE_DIR / "site"
+OUTPUT_DIR = BASE_DIR / "docs"
 OUTPUT_FILE = OUTPUT_DIR / "index.html"
+
 
 
 def read_table(query: str, params: tuple = ()) -> pd.DataFrame:
