@@ -23,6 +23,7 @@ from alerts import format_alert, send_telegram
 from dzengi_client import DzengiClient
 from indicators import analyze_symbol, klines_to_dataframe
 from positions import evaluate_open_positions, save_position
+from report import build_report
 from storage import (
     has_open_signal,
     init_db,
@@ -164,6 +165,11 @@ def run_cycle(client, symbols, settings, threshold, horizon):
             make_chart(symbol)
         except Exception as error:
             print(f"Ошибка графика {symbol}: {error}")
+    try:
+        build_report()
+    except Exception as error:
+        print(f"Ошибка генерации HTML-отчёта: {error}")
+
 
 
 def main():
