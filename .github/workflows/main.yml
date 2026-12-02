@@ -75,3 +75,12 @@ jobs:
           git pull --rebase origin ${{ github.ref_name }}
           git commit -m "Update monitor data [skip ci]"
           git push origin HEAD:${{ github.ref_name }}
+  deploy-pages:
+    needs: monitor
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    steps:
+      - name: Deploy to GitHub Pages
+        uses: actions/deploy-pages@v4
