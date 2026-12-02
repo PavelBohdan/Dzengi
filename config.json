@@ -2,8 +2,7 @@
   "symbols": [
     "BTC%2FUSD_LEVERAGE",
     "ETH%2FUSD_LEVERAGE",
-    "LTC%2FUSD_LEVERAGE",
-    "BCH%2FUSD_LEVERAGE"
+    "LTC%2FUSD_LEVERAGE"
   ],
   "interval": "5m",
   "limit": 300,
