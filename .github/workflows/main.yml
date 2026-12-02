@@ -72,7 +72,6 @@ jobs:
             echo "Нет изменений после обновления"
             exit 0
           fi
-          git pull --rebase origin ${{ github.ref_name }}
           git commit -m "Update monitor data [skip ci]"
           git push origin HEAD:${{ github.ref_name }}
   deploy-pages:
