@@ -7,6 +7,7 @@ Dzengi Bearish Monitor (v2).
 """
 
 import json
+import logging
 import os
 import time
 from datetime import datetime, timezone
@@ -38,6 +39,7 @@ from trading import execute_signal, sync_execution_trades
 
 BASE_DIR = Path(__file__).resolve().parent
 CONFIG_PATH = BASE_DIR / "config.json"
+logger = logging.getLogger(__name__)
 
 
 def env(name, default=None):
@@ -96,7 +98,7 @@ def run_cycle(client, symbols, settings, threshold, horizon):
         try:
             results.append(collect(client, symbol, settings))
         except Exception as error:
-            print(f"Ошибка анализа {symbol}: {error}")
+            logger.exception("Ошибка анализа символа %s: %s", symbol, error)
 
     context = market_context(results, settings)
 
@@ -155,12 +157,18 @@ def run_cycle(client, symbols, settings, threshold, horizon):
         print(f"Ошибка синхронизации сделок бота: {error}")
 
     try:
+        logger.info("Начинаю генерацию HTML-отчёта")
         build_report()
+        logger.info("Генерация HTML-отчёта завершена")
     except Exception as error:
-        print(f"Ошибка генерации HTML-отчёта: {error}")
+        logger.exception("Ошибка генерации HTML-отчёта: %s", error)
 
 
 def main():
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+    )
     load_dotenv(BASE_DIR / ".env")
     settings = load_config()
 
@@ -211,10 +219,24 @@ def main():
     print(f"Серверное время: {client.sync_server_time()}")
     print(f"Символы: {symbols} | интервал: {settings['interval']} | режим: {'один проход' if run_once else 'цикл'}\n")
 
+    cycle_number = 0
     while True:
-        run_cycle(client, symbols, settings, threshold, horizon)
+        cycle_number += 1
+        cycle_started = time.monotonic()
+        logger.info("Цикл #%d начат", cycle_number)
+        try:
+            run_cycle(client, symbols, settings, threshold, horizon)
+        except Exception:
+            logger.exception("Цикл #%d завершился с необработанной ошибкой", cycle_number)
+            raise
+        logger.info(
+            "Цикл #%d завершён за %.1f сек.",
+            cycle_number,
+            time.monotonic() - cycle_started,
+        )
         if run_once:
             break
+        logger.info("Следующий цикл через %d сек.", sleep_seconds)
         time.sleep(sleep_seconds)
 
 

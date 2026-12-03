@@ -25,7 +25,7 @@
   "max_risk_per_trade_usd": 1.0,
   "max_daily_risk_usd": 5.0,
   "max_order_deviation_pct": 0.5,
-  "check_interval_seconds": 900,
+  "check_interval_seconds": 300,
   "run_once": false,
   "telegram_enabled": false
 }
