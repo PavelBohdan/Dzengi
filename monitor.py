@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 """
 Dzengi Bearish Monitor (v2).
 
@@ -17,7 +16,7 @@ from urllib.parse import unquote
 from dotenv import load_dotenv
 
 from alerts import format_alert, send_telegram
-from dzengi_client import DzengiClient
+from dzengi_client import DEFAULT_BASE_URL, DEMO_BASE_URL, DzengiClient
 from indicators import (
     analyze_symbol,
     closed_rows,
@@ -35,6 +34,7 @@ from storage import (
     save_klines,
     save_snapshot,
 )
+from trading import execute_signal, sync_execution_trades
 
 BASE_DIR = Path(__file__).resolve().parent
 CONFIG_PATH = BASE_DIR / "config.json"
@@ -44,6 +44,18 @@ def env(name, default=None):
     """Пустая переменная (например, пустой GitHub Secret) = значение по умолчанию."""
     value = os.getenv(name)
     return default if value is None or value.strip() == "" else value.strip()
+
+
+def env_bool(name, default=False):
+    value = env(name, None)
+    if value is None:
+        return default
+    normalized = value.lower()
+    if normalized in ("1", "true", "yes", "on"):
+        return True
+    if normalized in ("0", "false", "no", "off"):
+        return False
+    raise ValueError(f"{name} must be true or false")
 
 
 def load_config() -> dict:
@@ -106,10 +118,19 @@ def run_cycle(client, symbols, settings, threshold, horizon):
         print(f"  Причины: {r['reasons']}\n")
 
         if r["bearish_score"] >= threshold and r["confirmed"] and not has_open_signal(r["symbol"]):
-            save_position(r, horizon, settings)
+            position = save_position(r, horizon, settings)
             print(f"  >>> Открыт сигнал по {name}\n")
             if settings.get("telegram_enabled", True):
                 send_telegram(format_alert(name, r))
+            if settings.get("auto_trading_enabled"):
+                try:
+                    execution = execute_signal(client, position, r, settings)
+                    print(
+                        f"  >>> Авто-ордер: {execution['status']} "
+                        f"{execution.get('reason') or execution.get('order_id') or ''}"
+                    )
+                except Exception as error:
+                    print(f"  Ошибка авто-исполнения {name}: {error}")
 
     try:
         for res in evaluate_open_positions(client):
@@ -127,6 +148,13 @@ def run_cycle(client, symbols, settings, threshold, horizon):
         print(f"Ошибка проверки позиций: {error}")
 
     try:
+        synced = sync_execution_trades(client)
+        if synced:
+            print(f"Сверено биржевых сделок бота: {synced}")
+    except Exception as error:
+        print(f"Ошибка синхронизации сделок бота: {error}")
+
+    try:
         build_report()
     except Exception as error:
         print(f"Ошибка генерации HTML-отчёта: {error}")
@@ -138,13 +166,27 @@ def main():
 
     settings["interval"] = env("DZENGI_INTERVAL", settings.get("interval", "1h"))
     settings["limit"] = int(env("DZENGI_LIMIT", settings.get("limit", 300)))
+    settings["alert_threshold"] = float(env("ALERT_THRESHOLD", settings.get("alert_threshold", 65)))
+    settings["auto_trading_enabled"] = env_bool("AUTO_TRADING_ENABLED", False)
+    settings["trading_mode"] = env("DZENGI_TRADING_MODE", settings.get("trading_mode", "demo")).lower()
+    settings["allow_live_trading"] = env_bool("ALLOW_LIVE_TRADING", False)
+    settings["leverage_order_semantics_confirmed"] = env_bool(
+        "LEVERAGE_ORDER_SEMANTICS_CONFIRMED", False
+    )
+    settings["live_trading_confirmation"] = env("LIVE_TRADING_CONFIRMATION", "")
+    for key, env_name in (
+        ("max_risk_per_trade_usd", "MAX_RISK_PER_TRADE_USD"),
+        ("max_daily_risk_usd", "MAX_DAILY_RISK_USD"),
+        ("max_order_deviation_pct", "MAX_ORDER_DEVIATION_PCT"),
+    ):
+        settings[key] = float(env(env_name, settings.get(key)))
 
     raw_symbols = env("DZENGI_SYMBOLS", "")
     symbols = [s.strip() for s in raw_symbols.split(",") if s.strip()] or settings.get("symbols", [])
     if not symbols:
         raise ValueError("Не заданы символы: заполни DZENGI_SYMBOLS в .env")
 
-    threshold = float(env("ALERT_THRESHOLD", settings.get("alert_threshold", 65)))
+    threshold = settings["alert_threshold"]
     for key, env_name in (
         ("commission_pct_per_side", "COMMISSION_PCT_PER_SIDE"),
         ("slippage_pct", "SLIPPAGE_PCT"),
@@ -160,10 +202,13 @@ def main():
     run_once = str(env("RUN_ONCE", settings.get("run_once", False))).lower() in ("1", "true", "yes")
 
     init_db()
-    client = DzengiClient()
+    default_base_url = DEFAULT_BASE_URL
+    if settings["auto_trading_enabled"] and settings["trading_mode"] == "demo":
+        default_base_url = DEMO_BASE_URL
+    client = DzengiClient(base_url=env("DZENGI_BASE_URL", default_base_url))
 
     print("Проверка соединения с Dzengi...")
-    print(f"Серверное время: {client.server_time()}")
+    print(f"Серверное время: {client.sync_server_time()}")
     print(f"Символы: {symbols} | интервал: {settings['interval']} | режим: {'один проход' if run_once else 'цикл'}\n")
 
     while True:

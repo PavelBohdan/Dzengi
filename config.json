@@ -4,7 +4,7 @@
     "ETH%2FUSD_LEVERAGE",
     "LTC%2FUSD_LEVERAGE"
   ],
-  "interval": "15m",
+  "interval": "5m",
   "limit": 300,
   "alert_threshold": 70,
   "support_resistance_lookback": 120,
@@ -18,6 +18,13 @@
   "evaluation_horizon_bars": 16,
   "commission_pct_per_side": null,
   "slippage_pct": null,
+  "auto_trading_enabled": true,
+  "trading_mode": "demo",
+  "leverage_order_semantics_confirmed": true,
+  "entry_order_type": "MARKET",
+  "max_risk_per_trade_usd": 1.0,
+  "max_daily_risk_usd": 5.0,
+  "max_order_deviation_pct": 0.5,
   "check_interval_seconds": 900,
   "run_once": false,
   "telegram_enabled": false

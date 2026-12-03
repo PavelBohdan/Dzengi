@@ -48,6 +48,39 @@ class StorageTests(unittest.TestCase):
                 self.assertEqual(count, 1)
                 self.assertEqual(status, "closed")
 
+    def test_reports_can_exclude_inactive_symbols(self):
+        with tempfile.TemporaryDirectory() as directory:
+            db_path = Path(directory) / "test.db"
+            with patch.object(storage, "DB_PATH", db_path):
+                storage.init_db()
+                records = (
+                    ("BTC%2FUSD_LEVERAGE", "btc1", "yes"),
+                    ("BTC%2FUSD_LEVERAGE", "btc2", "yes"),
+                    ("INACTIVE%2FUSD_LEVERAGE", "inactive", "no"),
+                )
+                for index, (symbol, position_id, result) in enumerate(records, 1):
+                    storage.save_signal({
+                        "position_id": position_id,
+                        "created_at": f"2026-01-01T00:0{index}:00+00:00",
+                        "symbol": symbol,
+                        "interval": "5m",
+                        "bearish_score": 75,
+                        "status": "open",
+                    })
+                    storage.complete_signal({
+                        "position_id": position_id,
+                        "checked_at": "2026-01-01T00:10:00+00:00",
+                        "symbol": symbol,
+                        "interval": "5m",
+                        "analysis_correct": result,
+                    })
+
+                active = ["BTC/USD_LEVERAGE"]
+                self.assertEqual(storage.performance_report(active)["yes"], 2)
+                self.assertEqual(storage.performance_report(active)["no"], 0)
+                self.assertEqual(len(storage.score_calibration(active)), 1)
+                self.assertEqual(storage.holdout_report(active)["target_hits"], 1)
+
 
 if __name__ == "__main__":
     unittest.main()

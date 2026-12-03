@@ -2,7 +2,9 @@
 """Генератор HTML-дашборда (docs/index.html) из SQLite."""
 
 import html
+import json
 import math
+import os
 import sqlite3
 from contextlib import closing
 from datetime import datetime, timezone
@@ -33,9 +35,39 @@ def fmt(value, spec=".6g", suffix=""):
         return html.escape(str(value))
 
 
+def fmt_datetime(value):
+    if value is None or pd.isna(value):
+        return "—"
+    try:
+        timestamp = pd.to_datetime(value, utc=True)
+        return timestamp.strftime("%Y-%m-%d %H:%M UTC")
+    except (TypeError, ValueError):
+        return html.escape(str(value))
+
+
 def read(query, params=()):
     with closing(sqlite3.connect(storage.DB_PATH)) as conn:
         return pd.read_sql_query(query, conn, params=params)
+
+
+def active_symbols():
+    configured = os.getenv("DZENGI_SYMBOLS", "").strip()
+    if configured:
+        symbols = [symbol.strip() for symbol in configured.split(",") if symbol.strip()]
+    else:
+        with (BASE_DIR / "config.json").open(encoding="utf-8") as file:
+            symbols = json.load(file).get("symbols", [])
+    active = {unquote(str(symbol)).strip().upper() for symbol in symbols}
+    if not active:
+        raise ValueError("Нет активных символов в DZENGI_SYMBOLS или config.json")
+    return active
+
+
+def filter_active_symbols(frame, active):
+    if frame.empty or "symbol" not in frame.columns:
+        return frame
+    names = frame["symbol"].map(lambda symbol: unquote(str(symbol)).strip().upper())
+    return frame[names.isin(active)].copy()
 
 
 def build_report():
@@ -44,22 +76,27 @@ def build_report():
 
     storage.init_db()
     OUTPUT_DIR.mkdir(exist_ok=True)
+    active = active_symbols()
 
     snaps = read(
         "SELECT * FROM analysis_snapshots WHERE price IS NOT NULL AND f_trend IS NOT NULL "
         "ORDER BY created_at"
     )
-    if snaps.empty:
-        OUTPUT_FILE.write_text("<h1>Нет данных для отчёта</h1>", encoding="utf-8")
-        return
+    snaps = filter_active_symbols(snaps, active)
 
     signals = read("SELECT * FROM signals WHERE target_1 IS NOT NULL ORDER BY created_at DESC")
     results = read("SELECT * FROM signal_results WHERE bars_checked IS NOT NULL ORDER BY checked_at DESC LIMIT 50")
+    trades = read("SELECT * FROM execution_orders ORDER BY created_at DESC LIMIT 200")
     perf = storage.performance_by_group()
     base = storage.baseline_rates()
-    calibration = storage.score_calibration()
-    holdout = storage.holdout_report()
-    total = storage.performance_report()
+    calibration = storage.score_calibration(active)
+    holdout = storage.holdout_report(active)
+    total = storage.performance_report(active)
+    signals = filter_active_symbols(signals, active)
+    results = filter_active_symbols(results, active)
+    trades = filter_active_symbols(trades, active)
+    perf = filter_active_symbols(perf, active)
+    base = filter_active_symbols(base, active)
 
     latest = snaps.groupby("symbol", as_index=False).tail(1)
 
@@ -108,6 +145,61 @@ def build_report():
             f"<td>{fmt(s['target_1'])}</td><td>{fmt(s['target_2'])}</td>"
             f"<td>{fmt(s['invalidation_level'])}</td></tr>"
         )
+
+    trade_status_labels = {
+        "active": "Активна",
+        "submitting": "Отправляется",
+        "unknown": "Неизвестен — нужна сверка",
+        "accepted": "Заявка принята — ждёт сверки",
+        "filled": "Исполнена — ждёт позиции",
+        "reconcile": "Не найдена на бирже — нужна сверка",
+    }
+    active_trade_rows = ""
+    pending_trade_rows = ""
+    closed_trade_rows = ""
+    for _, trade in trades.iterrows():
+        status = str(trade["status"] or "")
+        status_label = html.escape(trade_status_labels.get(status, status))
+        symbol = html.escape(unquote(str(trade["symbol"])))
+        environment = html.escape(str(trade["environment"] or "—"))
+        quantity = trade.get("executed_quantity")
+        if pd.isna(quantity):
+            quantity = trade.get("quantity")
+        entry = trade.get("actual_entry_price")
+        if pd.isna(entry):
+            entry = trade.get("entry_price")
+
+        if status == "active":
+            active_trade_rows += (
+                f"<tr><td>{symbol}</td><td>{environment}</td><td>{html.escape(str(trade['side']))}</td>"
+                f"<td>{fmt(quantity)}</td><td>{fmt(entry)}</td><td>{fmt(trade['stop_loss'])}</td>"
+                f"<td>{fmt(trade['take_profit'])}</td><td>{fmt(trade['leverage'], '.0f')}×</td>"
+                f"<td>{status_label}</td></tr>"
+            )
+        elif status == "closed":
+            closed_trade_rows += (
+                f"<tr><td>{symbol}</td><td>{environment}</td><td>{fmt_datetime(trade['created_at'])}</td>"
+                f"<td>{fmt_datetime(trade['closed_at'])}</td><td>{fmt(quantity)}</td><td>{fmt(entry)}</td>"
+                f"<td>{fmt(trade['close_price'])}</td><td>{fmt(trade['realized_pnl_usd'], '.2f', ' USD')}</td>"
+                f"<td>{fmt(trade['fees_usd'], '.2f', ' USD')}</td>"
+                f"<td>{html.escape(str(trade['exchange_status'] or 'CLOSED'))}</td></tr>"
+            )
+        elif status in trade_status_labels:
+            pending_trade_rows += (
+                f"<tr><td>{symbol}</td><td>{environment}</td><td>{fmt_datetime(trade['created_at'])}</td>"
+                f"<td>{html.escape(str(trade['side']))}</td><td>{fmt(trade['quantity'])}</td>"
+                f"<td>{status_label}</td></tr>"
+            )
+
+    active_trade_rows = active_trade_rows or '<tr><td colspan="9">Нет активных сделок бота</td></tr>'
+    pending_trade_section = (
+        f"<h3>Заявки, ожидающие сверки</h3><table><thead><tr><th>Символ</th><th>Режим</th>"
+        f"<th>Создана</th><th>Сторона</th><th>План. объём</th><th>Статус</th></tr></thead>"
+        f"<tbody>{pending_trade_rows}</tbody></table>"
+        if pending_trade_rows
+        else ""
+    )
+    closed_trade_rows = closed_trade_rows or '<tr><td colspan="10">История закрытых сделок бота пока пуста</td></tr>'
 
     res_rows = ""
     colors = {"yes": "#66bb6a", "no": "#ef5350", "timeout": "#ffa726", "ambiguous": "#9e9e9e"}
@@ -175,6 +267,16 @@ th,td{{padding:9px;border-bottom:1px solid #2a2f3a;text-align:left;font-size:13p
 <h1>Dzengi Bearish Monitor</h1>
 <p class="muted">Обновлено: {now} | Win rate сигналов: {total['win_rate']}% (завершённых: {total['decided']}).
 Это не финансовая рекомендация.</p>
+<h2>Активные сделки бота</h2>
+<p class="muted">Показываются только сделки, созданные ботом и сверенные с Dzengi API.</p>
+<table><thead><tr><th>Символ</th><th>Режим</th><th>Сторона</th><th>Открытый объём</th><th>Цена входа</th>
+<th>Stop-loss</th><th>Take-profit</th><th>Плечо</th><th>Статус</th></tr></thead>
+<tbody>{active_trade_rows}</tbody></table>
+{pending_trade_section}
+<h2>Прошедшие сделки бота</h2>
+<table><thead><tr><th>Символ</th><th>Режим</th><th>Открыта</th><th>Закрыта</th><th>Объём</th>
+<th>Цена входа</th><th>Цена выхода</th><th>Реализованный P&amp;L</th><th>Комиссия</th><th>Статус</th></tr></thead>
+<tbody>{closed_trade_rows}</tbody></table>
 <div class="grid">{cards}</div>
 <h2>Результаты по символу и интервалу</h2>
 <p class="muted">Baseline использует детерминированные неперекрывающиеся окна. До настройки

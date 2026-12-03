@@ -2,7 +2,7 @@ name: Dzengi Bearish Monitor
 
 on:
   schedule:
-    - cron: "*/15 * * * *"
+    - cron: "*/5 * * * *"
 
 permissions:
   contents: write
