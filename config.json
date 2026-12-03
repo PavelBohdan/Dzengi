@@ -4,7 +4,7 @@
     "ETH%2FUSD_LEVERAGE",
     "LTC%2FUSD_LEVERAGE"
   ],
-  "interval": "5m",
+  "interval": "15m",
   "limit": 300,
   "alert_threshold": 65,
   "support_resistance_lookback": 120,
