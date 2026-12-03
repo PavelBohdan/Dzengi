@@ -16,6 +16,8 @@
   "context_core_threshold": 60,
   "book_smoothing_snapshots": 2,
   "evaluation_horizon_bars": 16,
+  "commission_pct_per_side": null,
+  "slippage_pct": null,
   "check_interval_seconds": 900,
   "run_once": false,
   "telegram_enabled": false

@@ -2,7 +2,7 @@ name: Dzengi Bearish Monitor
 
 on:
   schedule:
-    - cron: "0 */4 * * *"
+    - cron: "*/15 * * * *"
 
 permissions:
   contents: write
@@ -44,6 +44,8 @@ jobs:
           DZENGI_INTERVAL: ${{ secrets.DZENGI_INTERVAL }}
           DZENGI_LIMIT: ${{ secrets.DZENGI_LIMIT }}
           ALERT_THRESHOLD: ${{ secrets.ALERT_THRESHOLD }}
+          COMMISSION_PCT_PER_SIDE: ${{ secrets.COMMISSION_PCT_PER_SIDE }}
+          SLIPPAGE_PCT: ${{ secrets.SLIPPAGE_PCT }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
         run: python monitor.py

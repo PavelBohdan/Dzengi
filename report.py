@@ -42,6 +42,7 @@ def build_report():
     import plotly.graph_objects as go
     from plotly.subplots import make_subplots
 
+    storage.init_db()
     OUTPUT_DIR.mkdir(exist_ok=True)
 
     snaps = read(
@@ -56,6 +57,8 @@ def build_report():
     results = read("SELECT * FROM signal_results WHERE bars_checked IS NOT NULL ORDER BY checked_at DESC LIMIT 50")
     perf = storage.performance_by_group()
     base = storage.baseline_rates()
+    calibration = storage.score_calibration()
+    holdout = storage.holdout_report()
     total = storage.performance_report()
 
     latest = snaps.groupby("symbol", as_index=False).tail(1)
@@ -113,8 +116,11 @@ def build_report():
         res_rows += (
             f"<tr><td>{html.escape(unquote(s['symbol']))}</td><td>{s['interval']}</td>"
             f"<td style='color:{c}'>{html.escape(str(s['analysis_correct']))}</td>"
-            f"<td>{fmt(s['entry_price'])}</td><td>{fmt(s['final_price'])}</td>"
+            f"<td>{fmt(s['entry_price'])}</td><td>{fmt(s['exit_price'])}</td>"
+            f"<td>{fmt(s['final_price'])}</td>"
             f"<td>{fmt(s['price_change_pct'], '.2f', '%')}</td>"
+            f"<td>{fmt(s['gross_return_pct'], '.2f', '%')}</td>"
+            f"<td>{fmt(s['net_return_pct'], '.2f', '%')}</td>"
             f"<td>{fmt(s['max_drop_pct'], '.2f', '%')}</td><td>{fmt(s['max_rise_pct'], '.2f', '%')}</td>"
             f"<td>{html.escape(str(s['result_note']))}</td></tr>"
         )
@@ -130,9 +136,27 @@ def build_report():
                 f"<td>{int(p['yes'])}</td><td>{int(p['no'])}</td><td>{int(p['timeout'])}</td>"
                 f"<td>{int(p['ambiguous'])}</td><td>{fmt(win, '.1f', '%')}</td>"
                 f"<td>{fmt(p.get('baseline_win_rate'), '.1f', '%')}</td>"
-                f"<td>{fmt(p['avg_change_pct'], '.2f', '%')}</td></tr>"
+                f"<td>{fmt(p['avg_change_pct'], '.2f', '%')}</td>"
+                f"<td>{fmt(p.get('avg_net_return_pct'), '.2f', '%')}</td>"
+                f"<td>{fmt(p.get('baseline_avg_net_return_pct'), '.2f', '%')}</td></tr>"
             )
 
+    calibration_rows = ""
+    for _, row in calibration.iterrows():
+        calibration_rows += (
+            f"<tr><td>{html.escape(str(row['score_band']))}</td>"
+            f"<td>{int(row['signals'])}</td><td>{int(row['target_hits'])}</td>"
+            f"<td>{int(row['stops'])}</td><td>{int(row['timeouts'])}</td>"
+            f"<td>{int(row['ambiguous'])}</td>"
+            f"<td>{fmt(row['hit_rate_pct'], '.1f', '%')}</td></tr>"
+        )
+
+    holdout_rate = (
+        f"{holdout['target_rate_pct']:.1f}% "
+        f"(95% CI {holdout['ci_low_pct']:.1f}–{holdout['ci_high_pct']:.1f}%)"
+        if holdout["target_rate_pct"] is not None
+        else "—"
+    )
     now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
     page = f"""<!DOCTYPE html>
 <html lang="ru"><head><meta charset="UTF-8">
@@ -152,15 +176,30 @@ th,td{{padding:9px;border-bottom:1px solid #2a2f3a;text-align:left;font-size:13p
 <p class="muted">Обновлено: {now} | Win rate сигналов: {total['win_rate']}% (завершённых: {total['decided']}).
 Это не финансовая рекомендация.</p>
 <div class="grid">{cards}</div>
-<h2>Качество сигналов против случайного входа</h2>
-<table><thead><tr><th>Символ</th><th>ТФ</th><th>Верно</th><th>Ошибка</th><th>Без исхода</th>
-<th>Неоднозн.</th><th>Win rate</th><th>Baseline</th><th>Ср. изменение</th></tr></thead>
+<h2>Результаты по символу и интервалу</h2>
+<p class="muted">Baseline использует детерминированные неперекрывающиеся окна. До настройки
+COMMISSION_PCT_PER_SIDE и SLIPPAGE_PCT доходность показана без торговых издержек.</p>
+<table><thead><tr><th>Символ</th><th>ТФ</th><th>Цель</th><th>Стоп</th><th>Без исхода</th>
+<th>Неоднозн.</th><th>Доля целей</th><th>Baseline</th><th>Ср. изм. цены</th>
+<th>Ср. net доходность</th><th>Baseline net</th></tr></thead>
 <tbody>{perf_rows}</tbody></table>
+<h2>Результаты по диапазонам score</h2>
+<p class="muted">Доля целей рассчитана только по сигналам с исходом «цель» или «стоп»;
+это не вероятность и не прогноз будущей доходности.</p>
+<table><thead><tr><th>Score</th><th>Сигналы</th><th>Цель</th><th>Стоп</th><th>Без исхода</th>
+<th>Неоднозн.</th><th>Доля целей</th></tr></thead><tbody>{calibration_rows}</tbody></table>
+<h2>Хронологический holdout</h2>
+<p class="muted">Последние 30% завершённых сигналов не смешиваются с более ранними.
+Train: {holdout['training_signals']}; holdout: {holdout['holdout_signals']};
+исход «цель/стоп»: {holdout['resolved']}; цель: {holdout_rate}.
+Интервал Уилсона показывает неопределённость малой выборки; это не гарантия
+результата на будущих данных.</p>
 <h2>Открытые сигналы</h2>
 <table><thead><tr><th>Символ</th><th>ТФ</th><th>Score</th><th>Вход</th><th>Цель 1</th><th>Цель 2</th><th>Отмена</th></tr></thead>
 <tbody>{open_rows}</tbody></table>
 <h2>Последние результаты</h2>
-<table><thead><tr><th>Символ</th><th>ТФ</th><th>Итог</th><th>Вход</th><th>Финал</th><th>Изм.</th>
+<table><thead><tr><th>Символ</th><th>ТФ</th><th>Итог</th><th>Вход</th><th>Выход</th><th>Финал</th><th>Изм.</th>
+<th>Gross P&amp;L</th><th>Net P&amp;L</th>
 <th>Макс. падение</th><th>Макс. рост</th><th>Примечание</th></tr></thead><tbody>{res_rows}</tbody></table>
 <h2>Графики</h2>{charts}
 </body></html>"""

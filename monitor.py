@@ -106,7 +106,7 @@ def run_cycle(client, symbols, settings, threshold, horizon):
         print(f"  Причины: {r['reasons']}\n")
 
         if r["bearish_score"] >= threshold and r["confirmed"] and not has_open_signal(r["symbol"]):
-            save_position(r, horizon)
+            save_position(r, horizon, settings)
             print(f"  >>> Открыт сигнал по {name}\n")
             if settings.get("telegram_enabled", True):
                 send_telegram(format_alert(name, r))
@@ -119,9 +119,9 @@ def run_cycle(client, symbols, settings, threshold, horizon):
             )
         rep = performance_report()
         print(
-            f"Итоги: верных {rep['yes']}, ошибочных {rep['no']}, "
+            f"Итоги: целей {rep['yes']}, стопов {rep['no']}, "
             f"без исхода {rep['timeout']}, неоднозначных {rep['ambiguous']} | "
-            f"win rate {rep['win_rate']}%"
+            f"доля целей {rep['win_rate']}%"
         )
     except Exception as error:
         print(f"Ошибка проверки позиций: {error}")
@@ -145,6 +145,16 @@ def main():
         raise ValueError("Не заданы символы: заполни DZENGI_SYMBOLS в .env")
 
     threshold = float(env("ALERT_THRESHOLD", settings.get("alert_threshold", 65)))
+    for key, env_name in (
+        ("commission_pct_per_side", "COMMISSION_PCT_PER_SIDE"),
+        ("slippage_pct", "SLIPPAGE_PCT"),
+    ):
+        value = env(env_name, settings.get(key))
+        settings[key] = float(value) if value is not None else None
+        if settings[key] is not None and settings[key] < 0:
+            raise ValueError(f"{env_name} не может быть отрицательным")
+    if settings["slippage_pct"] is not None and settings["slippage_pct"] >= 100:
+        raise ValueError("SLIPPAGE_PCT должен быть меньше 100")
     horizon = int(settings.get("evaluation_horizon_bars", 12))
     sleep_seconds = int(env("CHECK_INTERVAL_SECONDS", settings.get("check_interval_seconds", 300)))
     run_once = str(env("RUN_ONCE", settings.get("run_once", False))).lower() in ("1", "true", "yes")

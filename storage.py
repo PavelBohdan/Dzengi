@@ -2,13 +2,17 @@
 """SQLite-хранилище с автоматической миграцией схемы."""
 
 import os
+import random
 import sqlite3
+import math
 from contextlib import closing
 from pathlib import Path
 from typing import Dict, List
 
 import numpy as np
 import pandas as pd
+
+from execution import short_returns, simulate_short_exit
 
 DB_PATH = Path(os.getenv("DB_PATH") or Path(__file__).resolve().parent / "monitor.db")
 
@@ -36,7 +40,7 @@ TABLE_COLUMNS = {
         ("support", "REAL"), ("resistance", "REAL"),
         ("target_1", "REAL"), ("target_2", "REAL"), ("invalidation_level", "REAL"),
         ("reasons", "TEXT"), ("evaluation_horizon_bars", "INTEGER"),
-        ("status", "TEXT"),
+        ("status", "TEXT"), ("commission_pct_per_side", "REAL"), ("slippage_pct", "REAL"),
     ],
     "signal_results": [
         ("position_id", "TEXT"), ("checked_at", "TEXT"), ("symbol", "TEXT"),
@@ -46,6 +50,8 @@ TABLE_COLUMNS = {
         ("bars_checked", "INTEGER"), ("bars_to_event", "INTEGER"),
         ("max_drop_pct", "REAL"), ("max_rise_pct", "REAL"),
         ("hit_target_2", "INTEGER"), ("result_note", "TEXT"),
+        ("exit_price", "REAL"), ("gross_return_pct", "REAL"), ("net_return_pct", "REAL"),
+        ("commission_pct_per_side", "REAL"), ("slippage_pct", "REAL"),
     ],
     "klines": [
         ("symbol", "TEXT"), ("interval", "TEXT"), ("open_time", "INTEGER"),
@@ -137,6 +143,26 @@ def close_signal(position_id: str, status: str = "closed") -> None:
         conn.execute("UPDATE signals SET status = ? WHERE position_id = ?", (status, position_id))
 
 
+def complete_signal(result: Dict) -> None:
+    """Persist a result and close its signal in one transaction, exactly once."""
+    fields = RESULT_FIELDS
+    cols = ", ".join(fields)
+    marks = ", ".join("?" * len(fields))
+    values = [result.get(field) for field in fields]
+    with closing(connect()) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        conn.execute(
+            f"INSERT INTO signal_results ({cols}) SELECT {marks} "
+            "WHERE NOT EXISTS (SELECT 1 FROM signal_results WHERE position_id = ?)",
+            values + [result["position_id"]],
+        )
+        conn.execute(
+            "UPDATE signals SET status = 'closed' WHERE position_id = ?",
+            (result["position_id"],),
+        )
+        conn.commit()
+
+
 def save_klines(symbol: str, interval: str, klines: List[list]) -> None:
     """Сохраняет ТОЛЬКО закрытые свечи (передавай результат closed_rows)."""
     rows = []
@@ -195,64 +221,181 @@ def performance_by_group() -> pd.DataFrame:
             "SUM(analysis_correct='yes') AS yes, SUM(analysis_correct='no') AS no, "
             "SUM(analysis_correct='timeout') AS timeout, "
             "SUM(analysis_correct='ambiguous') AS ambiguous, "
-            "AVG(price_change_pct) AS avg_change_pct "
+            "AVG(price_change_pct) AS avg_change_pct, "
+            "AVG(net_return_pct) AS avg_net_return_pct "
             "FROM signal_results GROUP BY symbol, interval",
             conn,
         )
 
 
+def score_calibration() -> pd.DataFrame:
+    with closing(connect()) as conn:
+        rows = pd.read_sql_query(
+            "SELECT s.bearish_score, r.analysis_correct "
+            "FROM signals s JOIN signal_results r USING (position_id) "
+            "WHERE s.bearish_score IS NOT NULL",
+            conn,
+        )
+    columns = ["score_band", "signals", "target_hits", "stops", "timeouts", "ambiguous", "hit_rate_pct"]
+    if rows.empty:
+        return pd.DataFrame(columns=columns)
+
+    def band(score):
+        if score < 50:
+            return "<50"
+        if score < 60:
+            return "50–59"
+        if score < 70:
+            return "60–69"
+        if score < 80:
+            return "70–79"
+        return "80+"
+
+    rows["score_band"] = rows["bearish_score"].map(band)
+    grouped = rows.groupby("score_band")["analysis_correct"].value_counts().unstack(fill_value=0)
+    output = []
+    for score_band, outcomes in grouped.iterrows():
+        yes = int(outcomes.get("yes", 0))
+        no = int(outcomes.get("no", 0))
+        denominator = yes + no
+        output.append({
+            "score_band": score_band,
+            "signals": int(outcomes.sum()),
+            "target_hits": yes,
+            "stops": no,
+            "timeouts": int(outcomes.get("timeout", 0)),
+            "ambiguous": int(outcomes.get("ambiguous", 0)),
+            "hit_rate_pct": round(yes / denominator * 100, 1) if denominator else None,
+        })
+    order = {"<50": 0, "50–59": 1, "60–69": 2, "70–79": 3, "80+": 4}
+    output.sort(key=lambda row: order[row["score_band"]])
+    return pd.DataFrame(output, columns=columns)
+
+
+def wilson_interval(successes: int, trials: int, z: float = 1.96):
+    if trials <= 0:
+        return None, None
+    proportion = successes / trials
+    denominator = 1 + z * z / trials
+    center = (proportion + z * z / (2 * trials)) / denominator
+    margin = (
+        z * math.sqrt(
+            proportion * (1 - proportion) / trials + z * z / (4 * trials * trials)
+        )
+        / denominator
+    )
+    return max(0.0, center - margin) * 100, min(1.0, center + margin) * 100
+
+
+def holdout_report() -> Dict:
+    """Evaluate the latest chronological 30% separately from earlier results."""
+    with closing(connect()) as conn:
+        rows = pd.read_sql_query(
+            "SELECT s.created_at, r.analysis_correct "
+            "FROM signals s JOIN signal_results r USING (position_id) "
+            "ORDER BY s.created_at",
+            conn,
+        )
+    if rows.empty:
+        return {
+            "training_signals": 0, "holdout_signals": 0, "resolved": 0,
+            "target_hits": 0, "stops": 0, "timeouts": 0, "ambiguous": 0,
+            "target_rate_pct": None, "ci_low_pct": None, "ci_high_pct": None,
+        }
+
+    split = (
+        min(len(rows) - 1, max(1, math.ceil(len(rows) * 0.7)))
+        if len(rows) > 1 else len(rows)
+    )
+    holdout = rows.iloc[split:]
+    counts = holdout["analysis_correct"].value_counts()
+    targets, stops = int(counts.get("yes", 0)), int(counts.get("no", 0))
+    resolved = targets + stops
+    low, high = wilson_interval(targets, resolved)
+    return {
+        "training_signals": split,
+        "holdout_signals": len(holdout),
+        "resolved": resolved,
+        "target_hits": targets,
+        "stops": stops,
+        "timeouts": int(counts.get("timeout", 0)),
+        "ambiguous": int(counts.get("ambiguous", 0)),
+        "target_rate_pct": round(targets / resolved * 100, 1) if resolved else None,
+        "ci_low_pct": round(low, 1) if low is not None else None,
+        "ci_high_pct": round(high, 1) if high is not None else None,
+    }
+
+
 def baseline_rates() -> pd.DataFrame:
     """
-    Базовая доля «успехов» при случайном входе с теми же целью/отменой/горизонтом.
-    Если win_rate сигналов не выше baseline — у алгоритма нет преимущества.
+    Baseline из детерминированных неперекрывающихся окон с теми же средними
+    уровнями цели/отмены и горизонтом, что у сигналов данной группы.
     """
     with closing(connect()) as conn:
         sig = pd.read_sql_query(
             "SELECT symbol, interval, entry_price, target_1, invalidation_level, "
-            "evaluation_horizon_bars FROM signals WHERE target_1 IS NOT NULL "
+            "evaluation_horizon_bars, candle_time, commission_pct_per_side, slippage_pct "
+            "FROM signals WHERE target_1 IS NOT NULL "
             "AND invalidation_level IS NOT NULL",
             conn,
         )
         out = []
         for (symbol, interval), g in sig.groupby(["symbol", "interval"]):
             k = pd.read_sql_query(
-                "SELECT high, low, close FROM klines WHERE symbol = ? AND interval = ? "
+                "SELECT open_time, open, high, low, close FROM klines "
+                "WHERE symbol = ? AND interval = ? "
                 "ORDER BY open_time",
                 conn, params=(symbol, interval),
             )
-            horizon = int(g["evaluation_horizon_bars"].dropna().iloc[0] or 12)
+            horizons = g["evaluation_horizon_bars"].dropna()
+            horizon = max(1, int(round(horizons.mean()))) if not horizons.empty else 12
             t_pct = float(((g["entry_price"] - g["target_1"]) / g["entry_price"]).mean())
             i_pct = float(((g["invalidation_level"] - g["entry_price"]) / g["entry_price"]).mean())
             if len(k) <= horizon + 1 or t_pct <= 0 or i_pct <= 0:
                 continue
 
-            highs, lows, closes = k["high"].values, k["low"].values, k["close"].values
-            yes = no = timeout = 0
-            for i in range(len(k) - horizon):
-                target = closes[i] * (1 - t_pct)
-                stop = closes[i] * (1 + i_pct)
-                result = "timeout"
-                for j in range(i + 1, i + 1 + horizon):
-                    hit_t, hit_s = lows[j] <= target, highs[j] >= stop
-                    if hit_t and hit_s:
-                        result = "ambiguous"
-                        break
-                    if hit_t:
-                        result = "yes"
-                        break
-                    if hit_s:
-                        result = "no"
-                        break
-                if result == "yes":
+            fees = g["commission_pct_per_side"].dropna()
+            slips = g["slippage_pct"].dropna()
+            fee = float(fees.mean()) if len(fees) == len(g) else None
+            slip = float(slips.mean()) if len(slips) == len(g) else None
+            yes = no = timeout = ambiguous = 0
+            net_returns = []
+            offset = random.Random(f"{symbol}:{interval}").randrange(horizon + 1)
+            signal_candles = set(g["candle_time"].dropna().astype(int))
+            for i in range(offset, len(k) - horizon - 1, horizon + 1):
+                window_times = k["open_time"].iloc[i:i + horizon + 1].astype(int)
+                if any(candle in signal_candles for candle in window_times):
+                    continue
+                reference = float(k.iloc[i]["close"])
+                target = reference * (1 - t_pct)
+                stop = reference * (1 + i_pct)
+                candles = k.iloc[i + 1:i + horizon + 1].to_dict("records")
+                outcome, exit_price, _, _ = simulate_short_exit(candles, target, stop)
+                _, net_return = short_returns(float(candles[0]["open"]), exit_price, fee, slip)
+                if net_return is not None:
+                    net_returns.append(net_return)
+                if outcome == "yes":
                     yes += 1
-                elif result == "no":
+                elif outcome == "no":
                     no += 1
-                elif result == "timeout":
+                elif outcome == "timeout":
                     timeout += 1
+                else:
+                    ambiguous += 1
             decided = yes + no + timeout
             if decided:
                 out.append({
                     "symbol": symbol, "interval": interval, "samples": decided,
                     "baseline_win_rate": round(yes / decided * 100, 2),
+                    "baseline_ambiguous": ambiguous,
+                    "baseline_avg_net_return_pct": (
+                        round(float(np.mean(net_returns)), 3) if net_returns else None
+                    ),
                 })
-    return pd.DataFrame(out, columns=["symbol", "interval", "samples", "baseline_win_rate"])
+    return pd.DataFrame(
+        out,
+        columns=[
+            "symbol", "interval", "samples", "baseline_win_rate", "baseline_ambiguous",
+            "baseline_avg_net_return_pct",
+        ],
+    )
