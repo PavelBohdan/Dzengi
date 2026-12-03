@@ -13,7 +13,7 @@ from urllib.parse import unquote
 import numpy as np
 import pandas as pd
 
-from execution import short_returns, simulate_short_exit
+from execution import directional_returns, simulate_exit
 
 DB_PATH = Path(os.getenv("DB_PATH") or Path(__file__).resolve().parent / "monitor.db")
 
@@ -23,6 +23,12 @@ TABLE_COLUMNS = {
         ("candle_time", "INTEGER"), ("price", "REAL"),
         ("bearish_score", "REAL"), ("core_score", "REAL"), ("signal", "TEXT"),
         ("confirmed", "INTEGER"),
+        ("bullish_score", "REAL"), ("bullish_core_score", "REAL"),
+        ("bullish_confirmed", "INTEGER"),
+        ("f_bull_trend", "REAL"), ("f_bull_momentum", "REAL"),
+        ("f_bull_volume", "REAL"), ("f_bull_structure", "REAL"),
+        ("f_bull_orderbook", "REAL"), ("f_bull_volatility", "REAL"),
+        ("breakout_score", "REAL"), ("pullback_score", "REAL"),
         ("support", "REAL"), ("resistance", "REAL"),
         ("target_1", "REAL"), ("target_2", "REAL"), ("invalidation_level", "REAL"),
         ("rsi", "REAL"), ("ema20", "REAL"), ("ema50", "REAL"), ("ema200", "REAL"),
@@ -37,6 +43,7 @@ TABLE_COLUMNS = {
     "signals": [
         ("position_id", "TEXT"), ("created_at", "TEXT"), ("symbol", "TEXT"),
         ("interval", "TEXT"), ("candle_time", "INTEGER"),
+        ("direction", "TEXT"), ("strategy", "TEXT"), ("score", "REAL"),
         ("signal", "TEXT"), ("bearish_score", "REAL"), ("entry_price", "REAL"),
         ("support", "REAL"), ("resistance", "REAL"),
         ("target_1", "REAL"), ("target_2", "REAL"), ("invalidation_level", "REAL"),
@@ -45,7 +52,8 @@ TABLE_COLUMNS = {
     ],
     "signal_results": [
         ("position_id", "TEXT"), ("checked_at", "TEXT"), ("symbol", "TEXT"),
-        ("interval", "TEXT"), ("analysis_correct", "TEXT"),
+        ("interval", "TEXT"), ("direction", "TEXT"), ("strategy", "TEXT"),
+        ("analysis_correct", "TEXT"),
         ("entry_price", "REAL"), ("lowest_price", "REAL"), ("highest_price", "REAL"),
         ("final_price", "REAL"), ("price_change_pct", "REAL"),
         ("bars_checked", "INTEGER"), ("bars_to_event", "INTEGER"),
@@ -148,10 +156,38 @@ def save_signal(position: Dict) -> None:
     _insert("signals", SIGNAL_FIELDS, position, ignore=True)
 
 
-def has_open_signal(symbol: str) -> bool:
+def has_open_signal(
+    symbol: str, direction: Optional[str] = None, strategy: Optional[str] = None
+) -> bool:
+    clauses = ["symbol = ?", "status = 'open'"]
+    params = [symbol]
+    if direction is not None:
+        clauses.append("COALESCE(direction, 'short') = ?")
+        params.append(direction)
+    if strategy is not None:
+        clauses.append("COALESCE(strategy, 'bearish_score') = ?")
+        params.append(strategy)
     with closing(connect()) as conn:
         row = conn.execute(
-            "SELECT 1 FROM signals WHERE symbol = ? AND status = 'open' LIMIT 1", (symbol,)
+            "SELECT 1 FROM signals WHERE " + " AND ".join(clauses) + " LIMIT 1",
+            params,
+        ).fetchone()
+    return row is not None
+
+
+def has_signal(
+    symbol: str,
+    interval: str,
+    candle_time: int,
+    direction: str,
+    strategy: str,
+) -> bool:
+    with closing(connect()) as conn:
+        row = conn.execute(
+            "SELECT 1 FROM signals WHERE symbol = ? AND interval = ? AND candle_time = ? "
+            "AND COALESCE(direction, 'short') = ? "
+            "AND COALESCE(strategy, 'bearish_score') = ? LIMIT 1",
+            (symbol, interval, candle_time, direction, strategy),
         ).fetchone()
     return row is not None
 
@@ -338,13 +374,14 @@ def performance_report(symbols: Optional[Sequence[str]] = None) -> Dict:
 def performance_by_group() -> pd.DataFrame:
     with closing(connect()) as conn:
         return pd.read_sql_query(
-            "SELECT symbol, interval, "
+            "SELECT symbol, interval, COALESCE(direction, 'short') AS direction, "
+            "COALESCE(strategy, 'bearish_score') AS strategy, "
             "SUM(analysis_correct='yes') AS yes, SUM(analysis_correct='no') AS no, "
             "SUM(analysis_correct='timeout') AS timeout, "
             "SUM(analysis_correct='ambiguous') AS ambiguous, "
             "AVG(price_change_pct) AS avg_change_pct, "
             "AVG(net_return_pct) AS avg_net_return_pct "
-            "FROM signal_results GROUP BY symbol, interval",
+            "FROM signal_results GROUP BY symbol, interval, direction, strategy",
             conn,
         )
 
@@ -355,7 +392,8 @@ def score_calibration(symbols: Optional[Sequence[str]] = None) -> pd.DataFrame:
         rows = pd.read_sql_query(
             "SELECT s.bearish_score, r.analysis_correct "
             "FROM signals s JOIN signal_results r USING (position_id) "
-            "WHERE s.bearish_score IS NOT NULL" + symbol_filter,
+            "WHERE s.bearish_score IS NOT NULL "
+            "AND COALESCE(s.direction, 'short') = 'short'" + symbol_filter,
             conn,
             params=params,
         )
@@ -417,7 +455,8 @@ def holdout_report(symbols: Optional[Sequence[str]] = None) -> Dict:
         rows = pd.read_sql_query(
             "SELECT s.created_at, r.analysis_correct "
             "FROM signals s JOIN signal_results r USING (position_id) "
-            "WHERE 1=1" + symbol_filter + " ORDER BY s.created_at",
+            "WHERE COALESCE(s.direction, 'short') = 'short'"
+            + symbol_filter + " ORDER BY s.created_at",
             conn,
             params=params,
         )
@@ -458,14 +497,17 @@ def baseline_rates() -> pd.DataFrame:
     """
     with closing(connect()) as conn:
         sig = pd.read_sql_query(
-            "SELECT symbol, interval, entry_price, target_1, invalidation_level, "
+            "SELECT symbol, interval, COALESCE(direction, 'short') AS direction, "
+            "COALESCE(strategy, 'bearish_score') AS strategy, "
+            "entry_price, target_1, invalidation_level, "
             "evaluation_horizon_bars, candle_time, commission_pct_per_side, slippage_pct "
             "FROM signals WHERE target_1 IS NOT NULL "
             "AND invalidation_level IS NOT NULL",
             conn,
         )
         out = []
-        for (symbol, interval), g in sig.groupby(["symbol", "interval"]):
+        group_keys = ["symbol", "interval", "direction", "strategy"]
+        for (symbol, interval, direction, strategy), g in sig.groupby(group_keys):
             k = pd.read_sql_query(
                 "SELECT open_time, open, high, low, close FROM klines "
                 "WHERE symbol = ? AND interval = ? "
@@ -474,8 +516,12 @@ def baseline_rates() -> pd.DataFrame:
             )
             horizons = g["evaluation_horizon_bars"].dropna()
             horizon = max(1, int(round(horizons.mean()))) if not horizons.empty else 12
-            t_pct = float(((g["entry_price"] - g["target_1"]) / g["entry_price"]).mean())
-            i_pct = float(((g["invalidation_level"] - g["entry_price"]) / g["entry_price"]).mean())
+            if direction == "long":
+                t_pct = float(((g["target_1"] - g["entry_price"]) / g["entry_price"]).mean())
+                i_pct = float(((g["entry_price"] - g["invalidation_level"]) / g["entry_price"]).mean())
+            else:
+                t_pct = float(((g["entry_price"] - g["target_1"]) / g["entry_price"]).mean())
+                i_pct = float(((g["invalidation_level"] - g["entry_price"]) / g["entry_price"]).mean())
             if len(k) <= horizon + 1 or t_pct <= 0 or i_pct <= 0:
                 continue
 
@@ -492,11 +538,19 @@ def baseline_rates() -> pd.DataFrame:
                 if any(candle in signal_candles for candle in window_times):
                     continue
                 reference = float(k.iloc[i]["close"])
-                target = reference * (1 - t_pct)
-                stop = reference * (1 + i_pct)
+                if direction == "long":
+                    target = reference * (1 + t_pct)
+                    stop = reference * (1 - i_pct)
+                else:
+                    target = reference * (1 - t_pct)
+                    stop = reference * (1 + i_pct)
                 candles = k.iloc[i + 1:i + horizon + 1].to_dict("records")
-                outcome, exit_price, _, _ = simulate_short_exit(candles, target, stop)
-                _, net_return = short_returns(float(candles[0]["open"]), exit_price, fee, slip)
+                outcome, exit_price, _, _ = simulate_exit(
+                    candles, target, stop, direction
+                )
+                _, net_return = directional_returns(
+                    float(candles[0]["open"]), exit_price, fee, slip, direction
+                )
                 if net_return is not None:
                     net_returns.append(net_return)
                 if outcome == "yes":
@@ -510,7 +564,8 @@ def baseline_rates() -> pd.DataFrame:
             decided = yes + no + timeout
             if decided:
                 out.append({
-                    "symbol": symbol, "interval": interval, "samples": decided,
+                    "symbol": symbol, "interval": interval,
+                    "direction": direction, "strategy": strategy, "samples": decided,
                     "baseline_win_rate": round(yes / decided * 100, 2),
                     "baseline_ambiguous": ambiguous,
                     "baseline_avg_net_return_pct": (
@@ -520,7 +575,7 @@ def baseline_rates() -> pd.DataFrame:
     return pd.DataFrame(
         out,
         columns=[
-            "symbol", "interval", "samples", "baseline_win_rate", "baseline_ambiguous",
-            "baseline_avg_net_return_pct",
+            "symbol", "interval", "direction", "strategy", "samples",
+            "baseline_win_rate", "baseline_ambiguous", "baseline_avg_net_return_pct",
         ],
     )

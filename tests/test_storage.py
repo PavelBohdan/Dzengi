@@ -81,6 +81,47 @@ class StorageTests(unittest.TestCase):
                 self.assertEqual(len(storage.score_calibration(active)), 1)
                 self.assertEqual(storage.holdout_report(active)["target_hits"], 1)
 
+    def test_open_signals_are_separated_by_direction_and_strategy(self):
+        with tempfile.TemporaryDirectory() as directory:
+            db_path = Path(directory) / "test.db"
+            with patch.object(storage, "DB_PATH", db_path):
+                storage.init_db()
+                storage.save_signal({
+                    "position_id": "btc-breakout",
+                    "created_at": "2026-01-01T00:00:00+00:00",
+                    "symbol": "BTC/USD",
+                    "interval": "5m",
+                    "candle_time": 1,
+                    "direction": "long",
+                    "strategy": "breakout",
+                    "score": 82,
+                    "status": "open",
+                })
+                self.assertTrue(storage.has_open_signal("BTC/USD"))
+                self.assertTrue(storage.has_open_signal("BTC/USD", "long", "breakout"))
+                self.assertFalse(storage.has_open_signal("BTC/USD", "long", "pullback"))
+                self.assertFalse(storage.has_open_signal("BTC/USD", "short", "bearish_score"))
+                self.assertTrue(storage.has_signal(
+                    "BTC/USD", "5m", 1, "long", "breakout"
+                ))
+                self.assertFalse(storage.has_signal(
+                    "BTC/USD", "5m", 1, "long", "pullback"
+                ))
+
+                storage.complete_signal({
+                    "position_id": "btc-breakout",
+                    "checked_at": "2026-01-01T00:10:00+00:00",
+                    "symbol": "BTC/USD",
+                    "interval": "5m",
+                    "direction": "long",
+                    "strategy": "breakout",
+                    "analysis_correct": "yes",
+                    "gross_return_pct": 1.0,
+                })
+                performance = storage.performance_by_group()
+                self.assertEqual(performance.iloc[0]["direction"], "long")
+                self.assertEqual(performance.iloc[0]["strategy"], "breakout")
+
 
 if __name__ == "__main__":
     unittest.main()

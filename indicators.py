@@ -38,6 +38,14 @@ CORE_WEIGHTS = {
     "volatility": 0.10,
 }
 CONTEXT_WEIGHT = 0.10
+BULLISH_WEIGHTS = {
+    "trend": 0.22,
+    "momentum": 0.16,
+    "volume": 0.16,
+    "structure": 0.14,
+    "orderbook": 0.12,
+    "volatility": 0.10,
+}
 
 
 def interval_ms(interval: str) -> int:
@@ -255,6 +263,242 @@ def analyze_symbol(
         "reasons_list": reasons,
         "reasons": "; ".join(reasons) if reasons else "Нет значимых сигналов",
     }
+
+
+def analyze_bullish(
+    df: pd.DataFrame,
+    bearish: Dict[str, Any],
+    settings: Dict[str, Any],
+) -> Dict[str, Any]:
+    """Calculate bullish factors from the same closed candles as the bearish analysis."""
+    last = df.iloc[-1]
+    price = float(last["close"])
+    ema20 = float(bearish["ema20"])
+    ema50 = float(bearish["ema50"])
+    ema200 = float(bearish["ema200"])
+    rsi_value = float(bearish["rsi"])
+    bullish_candle = bool(last["close"] > last["open"])
+
+    f_trend = 0.0
+    if not np.isnan(ema200) and price > ema20 > ema50 > ema200:
+        f_trend = 1.0
+    elif price > ema20 > ema50:
+        f_trend = 0.85
+    elif price > ema50:
+        f_trend = 0.7
+    elif price > ema20:
+        f_trend = 0.4
+
+    f_momentum = 0.0
+    if bullish_candle and 45 <= rsi_value < 75:
+        f_momentum = min(1.0, (rsi_value - 40) / 25)
+
+    f_volume = 0.0
+    if bullish_candle and bearish["volume_ratio"] > 1.5:
+        candle_range = float(last["high"] - last["low"])
+        closeness = (
+            float((last["close"] - last["low"]) / candle_range)
+            if candle_range > 0 else 0.5
+        )
+        f_volume = min(1.0, (bearish["volume_ratio"] - 1.5) / 1.5) * (
+            0.5 + 0.5 * closeness
+        )
+
+    f_structure = 0.0
+    if price > bearish["resistance"]:
+        f_structure = 1.0
+    elif bullish_candle and float(last["low"]) <= bearish["support"] * 1.01:
+        f_structure = 0.7
+
+    f_orderbook = 0.0
+    spread = bearish["spread_pct"]
+    if spread is None or spread <= settings.get("max_spread_pct", 0.3):
+        imbalance = float(bearish["book_imbalance"])
+        if imbalance > 0.2:
+            f_orderbook = min(1.0, imbalance / 0.6)
+
+    f_volatility = 0.0
+    if bearish["atr_ratio"] > 1.3 and price > ema20:
+        f_volatility = min(1.0, bearish["atr_ratio"] - 1.0)
+
+    factors = {
+        "trend": f_trend,
+        "momentum": f_momentum,
+        "volume": f_volume,
+        "structure": f_structure,
+        "orderbook": f_orderbook,
+        "volatility": f_volatility,
+    }
+    core_score = sum(
+        BULLISH_WEIGHTS[key] * value for key, value in factors.items()
+    ) / sum(BULLISH_WEIGHTS.values()) * 100
+
+    reasons = []
+    if f_trend > 0:
+        reasons.append(f"Восходящий тренд по EMA ({f_trend:.2f})")
+    if f_momentum > 0:
+        reasons.append(f"Бычий импульс, RSI {rsi_value:.1f}")
+    elif rsi_value >= 75:
+        reasons.append(f"RSI {rsi_value:.1f}: импульс перегрет")
+    if f_volume > 0:
+        reasons.append(f"Объём x{bearish['volume_ratio']:.2f} на зелёной свече")
+    if f_structure == 1.0:
+        reasons.append(f"Пробой сопротивления {bearish['resistance']:.6g}")
+    elif f_structure > 0:
+        reasons.append(f"Отскок от поддержки {bearish['support']:.6g}")
+    if f_orderbook > 0:
+        reasons.append(f"Стакан смещён в покупки ({bearish['book_imbalance']:.2f})")
+    if f_volatility > 0:
+        reasons.append(f"Волатильность растёт (ATR x{bearish['atr_ratio']:.2f})")
+
+    return {
+        "bullish_core_score": float(core_score),
+        "bullish_score": float(core_score),
+        "bullish_confirmed": int(bullish_candle and price > ema20 and rsi_value >= 45),
+        "f_bull_trend": f_trend,
+        "f_bull_momentum": f_momentum,
+        "f_bull_volume": f_volume,
+        "f_bull_structure": f_structure,
+        "f_bull_orderbook": f_orderbook,
+        "f_bull_volatility": f_volatility,
+        "bullish_reasons": reasons,
+        "bullish_reasons_text": "; ".join(reasons) if reasons else "Нет бычьих факторов",
+    }
+
+
+def market_bullish_context(results: List[Dict[str, Any]], settings: Dict[str, Any]):
+    refs = [r for r in results if unquote(r["symbol"]).upper().startswith(("BTC", "ETH"))]
+    if not refs:
+        return None
+    threshold = settings.get("context_core_threshold", 60)
+    hot = sum(1 for r in refs if r["bullish_core_score"] >= threshold)
+    return hot / len(refs)
+
+
+def finalize_bullish_score(result: Dict[str, Any], context: Optional[float]):
+    result["bullish_context"] = context
+    if context is not None:
+        result["bullish_score"] = (
+            result["bullish_core_score"] * (1 - CONTEXT_WEIGHT)
+            + context * CONTEXT_WEIGHT * 100
+        )
+        if context > 0:
+            result["bullish_reasons"].append(
+                f"Рост подтверждён рынком BTC/ETH ({context:.0%})"
+            )
+            result["bullish_reasons_text"] = "; ".join(result["bullish_reasons"])
+    return result
+
+
+def higher_timeframe_is_bullish(df: Optional[pd.DataFrame]) -> bool:
+    if df is None or len(df) < 50:
+        return False
+    close = df["close"]
+    return bool(
+        close.iloc[-1] > ema(close, 20).iloc[-1] > ema(close, 50).iloc[-1]
+    )
+
+
+def bullish_candidates(
+    df: pd.DataFrame,
+    higher_df: Optional[pd.DataFrame],
+    result: Dict[str, Any],
+    settings: Dict[str, Any],
+) -> List[Dict[str, Any]]:
+    """Create independent long-only candidates; execution remains disabled for these."""
+    price = float(result["price"])
+    atr_value = float(result["atr"])
+    target_1 = price + atr_value * settings.get("target_atr_mult", 1.5)
+    target_2 = price + atr_value * settings.get("target2_atr_mult", 3.0)
+    invalidation = max(
+        0.0, price - atr_value * settings.get("invalidation_atr_mult", 1.5)
+    )
+    higher_trend = higher_timeframe_is_bullish(higher_df)
+    candidates = []
+
+    def add(strategy, score, label, reasons):
+        candidates.append({
+            "direction": "long",
+            "strategy": strategy,
+            "score": float(min(100, max(0, score))),
+            "signal": label,
+            "price": price,
+            "support": result["support"],
+            "resistance": result["resistance"],
+            "target_1": target_1,
+            "target_2": target_2,
+            "invalidation_level": invalidation,
+            "reasons": "; ".join(reasons),
+            "candle_time": result["candle_time"],
+        })
+
+    score_threshold = settings.get("bullish_alert_threshold", 65)
+    if result["bullish_score"] >= score_threshold and result["bullish_confirmed"]:
+        add(
+            "bullish_score",
+            result["bullish_score"],
+            "Бычий импульс",
+            result["bullish_reasons"] or ["Бычий score подтверждён закрытой свечой"],
+        )
+
+    breakout_lookback = max(2, int(settings.get("breakout_lookback", 24)))
+    previous = df.iloc[:-1].tail(breakout_lookback)
+    if not previous.empty:
+        breakout_level = float(previous["high"].max())
+        last = df.iloc[-1]
+        volume_min = settings.get("breakout_volume_ratio", 1.5)
+        breakout = (
+            higher_trend
+            and float(last["close"]) > breakout_level
+            and float(last["close"]) > float(last["open"])
+            and result["volume_ratio"] >= volume_min
+        )
+        if breakout:
+            distance_pct = (price / breakout_level - 1) * 100
+            score = (
+                65
+                + min(15, max(0, distance_pct) * 20)
+                + min(20, (result["volume_ratio"] - volume_min) * 10)
+            )
+            if score >= settings.get("breakout_alert_threshold", 70):
+                add(
+                    "breakout",
+                    score,
+                    "Пробой сопротивления",
+                    [
+                        f"Закрытие выше уровня {breakout_level:.6g}",
+                        f"Объём x{result['volume_ratio']:.2f}",
+                        "Восходящий тренд на старшем интервале",
+                    ],
+                )
+
+    pullback_tolerance = settings.get("pullback_ema_tolerance_pct", 1.0) / 100
+    last = df.iloc[-1]
+    ema20 = float(result["ema20"])
+    low_ratio = float(last["low"]) / ema20 if ema20 > 0 else 0
+    pullback = (
+        higher_trend
+        and ema20 > 0
+        and 1 - pullback_tolerance <= low_ratio <= 1 + pullback_tolerance
+        and float(last["close"]) > ema20
+        and float(last["close"]) > float(last["open"])
+        and float(last["close"]) > float(df.iloc[-2]["close"])
+    )
+    if pullback:
+        score = 70 + min(20, max(0, result["rsi"] - 45) * 0.5)
+        if score >= settings.get("pullback_alert_threshold", 70):
+            add(
+                "pullback",
+                score,
+                "Покупка на подтверждённом откате",
+                [
+                    f"Отскок от EMA20 {ema20:.6g}",
+                    "Цена выше EMA20 на закрытии",
+                    "Восходящий тренд на старшем интервале",
+                ],
+            )
+
+    return candidates
 
 
 def market_context(results: List[Dict[str, Any]], settings: Dict[str, Any]) -> Optional[float]:

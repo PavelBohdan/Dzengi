@@ -42,3 +42,16 @@ def format_alert(symbol: str, r: Dict) -> str:
         f"Дисбаланс стакана: {r['book_imbalance']:.2f}\n\n"
         f"<i>Причины:</i>\n{html.escape(r['reasons'])}"
     )
+
+
+def format_directional_alert(symbol: str, signal: Dict) -> str:
+    return (
+        f"<b>📈 Бычий сигнал {html.escape(symbol)}</b>\n"
+        f"Стратегия: <b>{html.escape(signal['strategy'])}</b> | "
+        f"Score: <b>{signal['score']:.0f}/100</b>\n"
+        f"Цена входа: <b>{signal['price']:.6g}</b>\n\n"
+        f"Цель 1: <code>{signal['target_1']:.6g}</code>\n"
+        f"Цель 2: <code>{signal['target_2']:.6g}</code>\n"
+        f"Отмена сценария: <code>{signal['invalidation_level']:.6g}</code>\n\n"
+        f"<i>Причины:</i>\n{html.escape(signal['reasons'])}"
+    )

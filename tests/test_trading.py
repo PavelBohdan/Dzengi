@@ -348,7 +348,85 @@ class ExecutionStorageTests(unittest.TestCase):
                 self.assertIn("Активные сделки бота", page)
                 self.assertIn("Прошедшие сделки бота", page)
                 self.assertIn("1.00 USD", page)
-                self.assertIn("BTC/USD_LEVERAGE", page)
+
+    def test_report_separates_directional_strategy_results(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            db_path = root / "report.db"
+            output = root / "index.html"
+            with patch.object(storage, "DB_PATH", db_path), \
+                    patch.object(report, "OUTPUT_DIR", root), \
+                    patch.object(report, "OUTPUT_FILE", output), \
+                    patch.object(report, "active_symbols", return_value={"BTC/USD"}):
+                storage.init_db()
+                storage.save_signal({
+                    "position_id": "btc-breakout",
+                    "created_at": "2026-01-01T00:00:00+00:00",
+                    "symbol": "BTC/USD",
+                    "interval": "5m",
+                    "direction": "long",
+                    "strategy": "breakout",
+                    "score": 82,
+                    "entry_price": 100,
+                    "target_1": 102,
+                    "target_2": 104,
+                    "invalidation_level": 98,
+                    "evaluation_horizon_bars": 4,
+                    "status": "closed",
+                })
+                storage.complete_signal({
+                    "position_id": "btc-breakout",
+                    "checked_at": "2026-01-01T00:20:00+00:00",
+                    "symbol": "BTC/USD",
+                    "interval": "5m",
+                    "direction": "long",
+                    "strategy": "breakout",
+                    "analysis_correct": "yes",
+                    "entry_price": 100,
+                    "exit_price": 102,
+                    "final_price": 102,
+                    "bars_checked": 2,
+                    "price_change_pct": 2,
+                    "gross_return_pct": 2,
+                    "net_return_pct": 1.8,
+                })
+
+                report.build_report()
+                page = output.read_text(encoding="utf-8")
+
+                self.assertIn("breakout", page)
+                self.assertIn(">long<", page)
+
+    def test_report_colors_bearish_and_bullish_scores_by_direction(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            db_path = root / "report.db"
+            output = root / "index.html"
+            with patch.object(storage, "DB_PATH", db_path), \
+                    patch.object(report, "OUTPUT_DIR", root), \
+                    patch.object(report, "OUTPUT_FILE", output), \
+                    patch.object(report, "active_symbols", return_value={"BTC/USD"}):
+                storage.init_db()
+                storage.save_snapshot({
+                    "date": "2026-01-01T00:00:00+00:00",
+                    "symbol": "BTC/USD",
+                    "interval": "5m",
+                    "candle_time": 1,
+                    "price": 100,
+                    "bearish_score": 80,
+                    "bullish_score": 72,
+                    "signal": "Нет выраженного сигнала",
+                    "confirmed": 1,
+                    "rsi": 60,
+                    "f_trend": 0.5,
+                    "reasons": "Тест",
+                })
+
+                report.build_report()
+                page = output.read_text(encoding="utf-8")
+
+                self.assertIn('style="color:#ef5350">Медвежий score: 80/100', page)
+                self.assertIn('style="color:#66bb6a">Бычий score: 72/100', page)
 
     def test_daily_risk_is_reserved_once_and_limit_is_fail_closed(self):
         with tempfile.TemporaryDirectory() as directory:

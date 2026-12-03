@@ -24,6 +24,11 @@ FACTORS = [
     ("f_structure", "Структура"), ("f_orderbook", "Стакан"),
     ("f_volatility", "Волатильность"), ("f_context", "Контекст BTC/ETH"),
 ]
+BULLISH_FACTORS = [
+    ("f_bull_trend", "Тренд"), ("f_bull_momentum", "Импульс"),
+    ("f_bull_volume", "Объём"), ("f_bull_structure", "Структура"),
+    ("f_bull_orderbook", "Стакан"), ("f_bull_volatility", "Волатильность"),
+]
 
 
 def fmt(value, spec=".6g", suffix=""):
@@ -104,11 +109,13 @@ def build_report():
     for _, r in latest.iterrows():
         name = unquote(r["symbol"])
         score = r["bearish_score"]
-        color = "#ef5350" if score >= 65 else "#ffa726" if score >= 45 else "#66bb6a"
         cards += (
             f'<div class="card"><h3>{html.escape(name)}</h3>'
             f'<p class="big">{fmt(r["price"])}</p>'
-            f'<p class="big" style="color:{color}">{score:.0f}/100</p>'
+            f'<p class="big" style="color:#ef5350">Медвежий score: '
+            f'{fmt(score, ".0f")}/100</p>'
+            f'<p class="big" style="color:#66bb6a">Бычий score: '
+            f'{fmt(r.get("bullish_score"), ".0f")}/100</p>'
             f'<p>{html.escape(str(r["signal"]))}</p>'
             f'<p>Подтверждён: {"да" if r["confirmed"] else "нет"} | RSI {fmt(r["rsi"], ".1f")}</p>'
             f'<p class="muted">{html.escape(str(r["reasons"]))}</p></div>'
@@ -124,8 +131,15 @@ def build_report():
         fig.add_trace(go.Scatter(x=x, y=data["bearish_score"], name="Bearish score",
                                  line=dict(color="#ef5350", width=2), fill="tozeroy",
                                  fillcolor="rgba(239,83,80,0.15)"), row=2, col=1)
+        if "bullish_score" in data.columns:
+            fig.add_trace(go.Scatter(
+                x=x,
+                y=data["bullish_score"],
+                name="Bullish score",
+                line=dict(color="#66bb6a", width=2),
+            ), row=2, col=1)
         fig.update_yaxes(range=[0, 100], title_text="Score", row=2, col=1)
-        fig.update_layout(title=f"{name}: цена и риск понижения", height=560,
+        fig.update_layout(title=f"{name}: цена и направленные score", height=560,
                           template="plotly_dark", hovermode="x unified")
         charts += f'<div class="chart">{fig.to_html(full_html=False, include_plotlyjs=False)}</div>'
 
@@ -136,12 +150,34 @@ def build_report():
             bar.update_layout(title=f"{name}: вклад факторов (0–1)", height=330,
                               template="plotly_dark", xaxis=dict(range=[0, 1]))
             charts += f'<div class="chart">{bar.to_html(full_html=False, include_plotlyjs=False)}</div>'
+        bullish_values = [
+            (label, r[col])
+            for col, label in BULLISH_FACTORS
+            if col in r.index and r[col] is not None and not pd.isna(r[col])
+        ]
+        if bullish_values:
+            bar = go.Figure(go.Bar(
+                x=[value for _, value in bullish_values],
+                y=[label for label, _ in bullish_values],
+                orientation="h",
+                marker_color="#66bb6a",
+            ))
+            bar.update_layout(
+                title=f"{name}: бычьи факторы (0–1)",
+                height=330,
+                template="plotly_dark",
+                xaxis=dict(range=[0, 1]),
+            )
+            charts += f'<div class="chart">{bar.to_html(full_html=False, include_plotlyjs=False)}</div>'
 
     open_rows = ""
     for _, s in signals[signals["status"] == "open"].iterrows():
         open_rows += (
             f"<tr><td>{html.escape(unquote(s['symbol']))}</td><td>{s['interval']}</td>"
-            f"<td>{fmt(s['bearish_score'], '.0f')}</td><td>{fmt(s['entry_price'])}</td>"
+            f"<td>{html.escape(str(s.get('direction') or 'short'))}</td>"
+            f"<td>{html.escape(str(s.get('strategy') or 'bearish_score'))}</td>"
+            f"<td>{fmt(s.get('score') if not pd.isna(s.get('score')) else s.get('bearish_score'), '.0f')}</td>"
+            f"<td>{fmt(s['entry_price'])}</td>"
             f"<td>{fmt(s['target_1'])}</td><td>{fmt(s['target_2'])}</td>"
             f"<td>{fmt(s['invalidation_level'])}</td></tr>"
         )
@@ -207,6 +243,8 @@ def build_report():
         c = colors.get(s["analysis_correct"], "#9e9e9e")
         res_rows += (
             f"<tr><td>{html.escape(unquote(s['symbol']))}</td><td>{s['interval']}</td>"
+            f"<td>{html.escape(str(s.get('direction') or 'short'))}</td>"
+            f"<td>{html.escape(str(s.get('strategy') or 'bearish_score'))}</td>"
             f"<td style='color:{c}'>{html.escape(str(s['analysis_correct']))}</td>"
             f"<td>{fmt(s['entry_price'])}</td><td>{fmt(s['exit_price'])}</td>"
             f"<td>{fmt(s['final_price'])}</td>"
@@ -219,12 +257,18 @@ def build_report():
 
     perf_rows = ""
     if not perf.empty:
-        merged = perf.merge(base, on=["symbol", "interval"], how="left")
+        merged = perf.merge(
+            base,
+            on=["symbol", "interval", "direction", "strategy"],
+            how="left",
+        )
         for _, p in merged.iterrows():
             decided = int(p["yes"] + p["no"] + p["timeout"])
             win = p["yes"] / decided * 100 if decided else None
             perf_rows += (
                 f"<tr><td>{html.escape(unquote(p['symbol']))}</td><td>{p['interval']}</td>"
+                f"<td>{html.escape(str(p['direction']))}</td>"
+                f"<td>{html.escape(str(p['strategy']))}</td>"
                 f"<td>{int(p['yes'])}</td><td>{int(p['no'])}</td><td>{int(p['timeout'])}</td>"
                 f"<td>{int(p['ambiguous'])}</td><td>{fmt(win, '.1f', '%')}</td>"
                 f"<td>{fmt(p.get('baseline_win_rate'), '.1f', '%')}</td>"
@@ -253,7 +297,7 @@ def build_report():
     page = f"""<!DOCTYPE html>
 <html lang="ru"><head><meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Dzengi Bearish Monitor</title>
+<title>Dzengi Market Monitor</title>
 <script src="https://cdn.plot.ly/plotly-2.35.2.min.js"></script>
 <style>
 body{{font-family:Arial,sans-serif;background:#0f1115;color:#e6e6e6;margin:0;padding:24px}}
@@ -264,7 +308,7 @@ table{{width:100%;border-collapse:collapse;background:#171a21;margin-bottom:28px
 th,td{{padding:9px;border-bottom:1px solid #2a2f3a;text-align:left;font-size:13px}} th{{background:#20242d}}
 .chart{{background:#171a21;border-radius:12px;padding:8px;margin-bottom:20px}}
 </style></head><body>
-<h1>Dzengi Bearish Monitor</h1>
+<h1>Dzengi Market Monitor</h1>
 <p class="muted">Обновлено: {now} | Win rate сигналов: {total['win_rate']}% (завершённых: {total['decided']}).
 Это не финансовая рекомендация.</p>
 <h2>Активные сделки бота</h2>
@@ -281,7 +325,8 @@ th,td{{padding:9px;border-bottom:1px solid #2a2f3a;text-align:left;font-size:13p
 <h2>Результаты по символу и интервалу</h2>
 <p class="muted">Baseline использует детерминированные неперекрывающиеся окна. До настройки
 COMMISSION_PCT_PER_SIDE и SLIPPAGE_PCT доходность показана без торговых издержек.</p>
-<table><thead><tr><th>Символ</th><th>ТФ</th><th>Цель</th><th>Стоп</th><th>Без исхода</th>
+<table><thead><tr><th>Символ</th><th>ТФ</th><th>Направление</th><th>Стратегия</th>
+<th>Цель</th><th>Стоп</th><th>Без исхода</th>
 <th>Неоднозн.</th><th>Доля целей</th><th>Baseline</th><th>Ср. изм. цены</th>
 <th>Ср. net доходность</th><th>Baseline net</th></tr></thead>
 <tbody>{perf_rows}</tbody></table>
@@ -297,10 +342,12 @@ Train: {holdout['training_signals']}; holdout: {holdout['holdout_signals']};
 Интервал Уилсона показывает неопределённость малой выборки; это не гарантия
 результата на будущих данных.</p>
 <h2>Открытые сигналы</h2>
-<table><thead><tr><th>Символ</th><th>ТФ</th><th>Score</th><th>Вход</th><th>Цель 1</th><th>Цель 2</th><th>Отмена</th></tr></thead>
+<table><thead><tr><th>Символ</th><th>ТФ</th><th>Направление</th><th>Стратегия</th>
+<th>Score</th><th>Вход</th><th>Цель 1</th><th>Цель 2</th><th>Отмена</th></tr></thead>
 <tbody>{open_rows}</tbody></table>
 <h2>Последние результаты</h2>
-<table><thead><tr><th>Символ</th><th>ТФ</th><th>Итог</th><th>Вход</th><th>Выход</th><th>Финал</th><th>Изм.</th>
+<table><thead><tr><th>Символ</th><th>ТФ</th><th>Направление</th><th>Стратегия</th>
+<th>Итог</th><th>Вход</th><th>Выход</th><th>Финал</th><th>Изм.</th>
 <th>Gross P&amp;L</th><th>Net P&amp;L</th>
 <th>Макс. падение</th><th>Макс. рост</th><th>Примечание</th></tr></thead><tbody>{res_rows}</tbody></table>
 <h2>Графики</h2>{charts}

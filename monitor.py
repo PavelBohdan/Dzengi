@@ -16,19 +16,24 @@ from urllib.parse import unquote
 
 from dotenv import load_dotenv
 
-from alerts import format_alert, send_telegram
+from alerts import format_alert, format_directional_alert, send_telegram
 from dzengi_client import DEFAULT_BASE_URL, DEMO_BASE_URL, DzengiClient
 from indicators import (
     analyze_symbol,
+    analyze_bullish,
+    bullish_candidates,
     closed_rows,
+    finalize_bullish_score,
     finalize_score,
     klines_to_dataframe,
+    market_bullish_context,
     market_context,
 )
 from positions import evaluate_open_positions, save_position
 from report import build_report
 from storage import (
     has_open_signal,
+    has_signal,
     init_db,
     performance_report,
     recent_book_imbalances,
@@ -73,6 +78,12 @@ def signal_label(score: float, threshold: float) -> str:
     return "НЕТ ВЫРАЖЕННОГО СИГНАЛА"
 
 
+HIGHER_INTERVALS = {
+    "1m": "5m", "5m": "15m", "15m": "1h", "30m": "4h",
+    "1h": "4h", "4h": "1d", "1d": "1w",
+}
+
+
 def collect(client: DzengiClient, symbol: str, settings: dict) -> dict:
     interval = settings["interval"]
     klines = client.klines(symbol=symbol, interval=interval, limit=settings["limit"])
@@ -86,9 +97,36 @@ def collect(client: DzengiClient, symbol: str, settings: dict) -> dict:
     recent = recent_book_imbalances(symbol, int(settings.get("book_smoothing_snapshots", 2)))
 
     result = analyze_symbol(df, order_book, ticker, settings, recent)
+    result.update(analyze_bullish(df, result, settings))
+    higher_interval = (
+        settings.get("strategy_context_interval")
+        or HIGHER_INTERVALS.get(interval)
+    )
+    higher_df = None
+    if higher_interval and higher_interval != interval:
+        try:
+            higher_rows = closed_rows(
+                client.klines(
+                    symbol=symbol,
+                    interval=higher_interval,
+                    limit=int(settings.get("strategy_context_limit", 300)),
+                ),
+                higher_interval,
+            )
+            if higher_rows:
+                higher_df = klines_to_dataframe(higher_rows)
+        except Exception:
+            logger.exception(
+                "Не удалось получить старший таймфрейм %s для %s; "
+                "breakout/pullback-кандидаты будут пропущены",
+                higher_interval,
+                symbol,
+            )
     result["symbol"] = symbol
     result["date"] = datetime.now(timezone.utc).isoformat()
     result["interval"] = interval
+    result["_df"] = df
+    result["_higher_df"] = higher_df
     return result
 
 
@@ -101,10 +139,20 @@ def run_cycle(client, symbols, settings, threshold, horizon):
             logger.exception("Ошибка анализа символа %s: %s", symbol, error)
 
     context = market_context(results, settings)
+    bullish_context = market_bullish_context(results, settings)
 
     for r in results:
         finalize_score(r, context)
+        finalize_bullish_score(r, bullish_context)
         r["signal"] = signal_label(r["bearish_score"], threshold)
+        higher_df = r.pop("_higher_df", None)
+        candidates = bullish_candidates(r["_df"], higher_df, r, settings) if "_df" in r else []
+        r["breakout_score"] = next(
+            (item["score"] for item in candidates if item["strategy"] == "breakout"), None
+        )
+        r["pullback_score"] = next(
+            (item["score"] for item in candidates if item["strategy"] == "pullback"), None
+        )
         save_snapshot(r)
 
         name = unquote(r["symbol"])
@@ -119,8 +167,21 @@ def run_cycle(client, symbols, settings, threshold, horizon):
         )
         print(f"  Причины: {r['reasons']}\n")
 
-        if r["bearish_score"] >= threshold and r["confirmed"] and not has_open_signal(r["symbol"]):
-            position = save_position(r, horizon, settings)
+        if (
+            r["bearish_score"] >= threshold
+            and r["confirmed"]
+            and not has_open_signal(r["symbol"], "short", "bearish_score")
+            and not has_signal(
+                r["symbol"], r["interval"], r["candle_time"], "short", "bearish_score"
+            )
+        ):
+            short_candidate = {
+                **r,
+                "direction": "short",
+                "strategy": "bearish_score",
+                "score": r["bearish_score"],
+            }
+            position = save_position(short_candidate, horizon, settings)
             print(f"  >>> Открыт сигнал по {name}\n")
             if settings.get("telegram_enabled", True):
                 send_telegram(format_alert(name, r))
@@ -133,6 +194,32 @@ def run_cycle(client, symbols, settings, threshold, horizon):
                     )
                 except Exception as error:
                     print(f"  Ошибка авто-исполнения {name}: {error}")
+
+        for candidate in candidates:
+            candidate.update({
+                "symbol": r["symbol"],
+                "interval": r["interval"],
+                "rsi": r["rsi"],
+                "change_24h": r["change_24h"],
+                "book_imbalance": r["book_imbalance"],
+            })
+            if has_open_signal(
+                candidate["symbol"], candidate["direction"], candidate["strategy"]
+            ) or has_signal(
+                candidate["symbol"],
+                candidate["interval"],
+                candidate["candle_time"],
+                candidate["direction"],
+                candidate["strategy"],
+            ):
+                continue
+            position = save_position(candidate, horizon, settings)
+            print(
+                f"  >>> Бычий сигнал {candidate['strategy']} по {name}: "
+                f"score {candidate['score']:.0f}/100"
+            )
+            if settings.get("telegram_enabled", True):
+                send_telegram(format_directional_alert(name, candidate))
 
     try:
         for res in evaluate_open_positions(client):
@@ -175,6 +262,15 @@ def main():
     settings["interval"] = env("DZENGI_INTERVAL", settings.get("interval", "1h"))
     settings["limit"] = int(env("DZENGI_LIMIT", settings.get("limit", 300)))
     settings["alert_threshold"] = float(env("ALERT_THRESHOLD", settings.get("alert_threshold", 65)))
+    settings["bullish_alert_threshold"] = float(
+        env("BULLISH_ALERT_THRESHOLD", settings.get("bullish_alert_threshold", 65))
+    )
+    settings["breakout_alert_threshold"] = float(
+        env("BREAKOUT_ALERT_THRESHOLD", settings.get("breakout_alert_threshold", 70))
+    )
+    settings["pullback_alert_threshold"] = float(
+        env("PULLBACK_ALERT_THRESHOLD", settings.get("pullback_alert_threshold", 70))
+    )
     settings["auto_trading_enabled"] = env_bool("AUTO_TRADING_ENABLED", False)
     settings["trading_mode"] = env("DZENGI_TRADING_MODE", settings.get("trading_mode", "demo")).lower()
     settings["allow_live_trading"] = env_bool("ALLOW_LIVE_TRADING", False)

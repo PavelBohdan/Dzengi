@@ -4,21 +4,30 @@
 from datetime import datetime, timezone
 from typing import Dict, List, Optional
 
-from execution import short_returns, simulate_short_exit
+from execution import directional_returns, simulate_exit
 from indicators import closed_rows, klines_to_dataframe
 from storage import close_signal, complete_signal, get_open_signals, save_signal
 
 
 def save_position(result: Dict, horizon: int, settings: Optional[Dict] = None) -> Dict:
     settings = settings or {}
+    direction = result.get("direction", "short")
+    strategy = result.get("strategy", "bearish_score")
+    score = result.get("score", result.get("bearish_score"))
     position = {
-        "position_id": f"{result['symbol']}_{result['interval']}_{result['candle_time']}",
+        "position_id": result.get("position_id") or (
+            f"{result['symbol']}_{result['interval']}_{result['candle_time']}"
+            f"_{direction}_{strategy}"
+        ),
         "created_at": datetime.now(timezone.utc).isoformat(),
         "symbol": result["symbol"],
         "interval": result["interval"],
         "candle_time": result["candle_time"],
+        "direction": direction,
+        "strategy": strategy,
+        "score": score,
         "signal": result["signal"],
-        "bearish_score": result["bearish_score"],
+        "bearish_score": result.get("bearish_score", score if direction == "short" else None),
         "entry_price": result["price"],
         "support": result["support"],
         "resistance": result["resistance"],
@@ -55,11 +64,13 @@ def _evaluate_one(client, pos: Dict) -> Optional[Dict]:
 
     entry = float(df.iloc[0]["open"])
     target_1 = float(pos["target_1"])
-    target_2 = float(pos["target_2"])
+    target_2_value = pos.get("target_2")
+    target_2 = float(target_2_value if target_2_value is not None else target_1)
     invalidation = float(pos["invalidation_level"])
+    direction = pos.get("direction") or "short"
     candles = df[["open", "high", "low", "close"]].to_dict("records")
-    outcome, exit_price, bars_to_event, note = simulate_short_exit(
-        candles, target_1, invalidation
+    outcome, exit_price, bars_to_event, note = simulate_exit(
+        candles, target_1, invalidation, direction
     )
     if outcome == "timeout" and len(df) < horizon:
         return None
@@ -70,13 +81,20 @@ def _evaluate_one(client, pos: Dict) -> Optional[Dict]:
     final_price = float(sub["close"].iloc[-1])
     commission = pos.get("commission_pct_per_side")
     slippage = pos.get("slippage_pct")
-    gross_return, net_return = short_returns(entry, exit_price, commission, slippage)
+    gross_return, net_return = directional_returns(
+        entry, exit_price, commission, slippage, direction
+    )
+    hit_target_2 = (
+        high >= target_2 if direction == "long" else low <= target_2
+    )
 
     return {
         "position_id": pos["position_id"],
         "checked_at": datetime.now(timezone.utc).isoformat(),
         "symbol": pos["symbol"],
         "interval": pos["interval"],
+        "direction": direction,
+        "strategy": pos.get("strategy") or "bearish_score",
         "analysis_correct": outcome,
         "entry_price": entry,
         "lowest_price": low,
@@ -87,7 +105,7 @@ def _evaluate_one(client, pos: Dict) -> Optional[Dict]:
         "bars_to_event": bars_to_event,
         "max_drop_pct": (entry - low) / entry * 100,
         "max_rise_pct": (high - entry) / entry * 100,
-        "hit_target_2": int(outcome == "yes" and low <= target_2),
+        "hit_target_2": int(outcome == "yes" and hit_target_2),
         "result_note": note,
         "exit_price": exit_price,
         "gross_return_pct": gross_return,
