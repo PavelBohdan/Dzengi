@@ -161,8 +161,11 @@ python ml_experiment.py --horizon-bars 16 --min-edge-pct 0.1
    - `TELEGRAM_BOT_TOKEN`
    - `TELEGRAM_CHAT_ID`
 4. Workflow находится в `.github/workflows/main.yml`.
-5. По умолчанию GitHub Actions запускает один проход каждые 15 минут по UTC.
-6. База `monitor.db` и HTML-дашборд коммитятся обратно в репозиторий.
+5. В **Settings → Pages → Build and deployment → Source** выбери **GitHub Actions**.
+6. Workflow запускается по расписанию каждые 5 минут по UTC; ручной запуск доступен
+   через **Actions → Dzengi Bearish Monitor → Run workflow**.
+7. После прохода мониторинга каталог `docs/` сразу публикуется на GitHub Pages.
+   База `monitor.db` и HTML-дашборд также коммитятся обратно в репозиторий.
 
 Важно: cron в GitHub Actions может запускаться с задержкой в несколько минут.
 Не используй его для исполнения сделок в реальном времени без дополнительной
