@@ -6,7 +6,7 @@
   ],
   "interval": "15m",
   "limit": 300,
-  "alert_threshold": 65,
+  "alert_threshold": 70,
   "support_resistance_lookback": 120,
   "min_history_bars": 60,
   "target_atr_mult": 1.5,
@@ -15,8 +15,8 @@
   "max_spread_pct": 0.3,
   "context_core_threshold": 60,
   "book_smoothing_snapshots": 2,
-  "evaluation_horizon_bars": 12,
-  "check_interval_seconds": 300,
+  "evaluation_horizon_bars": 16,
+  "check_interval_seconds": 900,
   "run_once": false,
-  "telegram_enabled": true
+  "telegram_enabled": false
 }
