@@ -9,7 +9,7 @@ from dzengi_client import DEFAULT_BASE_URL, DEMO_BASE_URL
 class MonitorStartupTests(unittest.TestCase):
     def test_monitor_uses_live_market_data_and_ignores_trading_overrides(self):
         config = {
-            "symbols": ["ARQQ", "XRP%2FUSD"],
+            "symbols": ["ARQQ", "XRP%2FUSD", "DOGE%2FUSD"],
             "interval": "5m",
             "limit": 300,
             "alert_threshold": 70,
@@ -47,7 +47,10 @@ class MonitorStartupTests(unittest.TestCase):
             monitor.main()
 
         client_factory.assert_called_once_with(base_url=DEFAULT_BASE_URL)
-        self.assertEqual(run_cycle.call_args.args[1], ["ARQQ", "XRP%2FUSD"])
+        self.assertEqual(
+            run_cycle.call_args.args[1],
+            ["ARQQ", "XRP%2FUSD", "DOGE%2FUSD"],
+        )
         settings = run_cycle.call_args.args[2]
         self.assertFalse(settings["auto_trading_enabled"])
         self.assertEqual(settings["trading_mode"], "live")

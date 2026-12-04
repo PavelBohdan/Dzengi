@@ -4,7 +4,8 @@
     "ETH%2FUSD_LEVERAGE",
     "LTC%2FUSD_LEVERAGE",
     "ARQQ",
-    "XRP%2FUSD"
+    "XRP%2FUSD",
+    "DOGE%2FUSD"
   ],
   "interval": "5m",
   "limit": 300,

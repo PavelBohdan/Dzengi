@@ -61,6 +61,33 @@ def score_color(value, bullish):
     return "#{:02x}{:02x}{:02x}".format(*rgb)
 
 
+def visible_scores(bearish_score, bullish_score):
+    def valid_score(value):
+        try:
+            score = float(value)
+        except (TypeError, ValueError):
+            return None
+        return score if math.isfinite(score) else None
+
+    bearish_score = valid_score(bearish_score)
+    bullish_score = valid_score(bullish_score)
+    if bearish_score is None:
+        return [("Бычий score", bullish_score, True)] if bullish_score is not None else []
+    if bullish_score is None:
+        return [("Медвежий score", bearish_score, False)]
+
+    bearish_display = int(round(bearish_score))
+    bullish_display = int(round(bullish_score))
+    if bearish_display == bullish_display:
+        return [
+            ("Медвежий score", bearish_score, False),
+            ("Бычий score", bullish_score, True),
+        ]
+    if bearish_display > bullish_display:
+        return [("Медвежий score", bearish_score, False)]
+    return [("Бычий score", bullish_score, True)]
+
+
 def fmt_datetime(value):
     if value is None or pd.isna(value):
         return "—"
@@ -129,13 +156,18 @@ def build_report():
     for _, r in latest.iterrows():
         name = unquote(r["symbol"])
         score = r["bearish_score"]
+        score_cards = "".join(
+            f'<p class="big" style="color:{score_color(value, bullish=is_bullish)}">'
+            f'{label}: {fmt(value, ".0f")}/100</p>'
+            for label, value, is_bullish in visible_scores(
+                score,
+                r.get("bullish_score"),
+            )
+        )
         cards += (
             f'<div class="card"><h3>{html.escape(name)}</h3>'
             f'<p class="big">{fmt(r["price"])}</p>'
-            f'<p class="big" style="color:{score_color(score, bullish=False)}">Медвежий score: '
-            f'{fmt(score, ".0f")}/100</p>'
-            f'<p class="big" style="color:{score_color(r.get("bullish_score"), bullish=True)}">Бычий score: '
-            f'{fmt(r.get("bullish_score"), ".0f")}/100</p>'
+            f'{score_cards}'
             f'<p>{html.escape(str(r["signal"]))}</p>'
             f'<p>Подтверждён: {"да" if r["confirmed"] else "нет"} | RSI {fmt(r["rsi"], ".1f")}</p>'
             f'<p class="muted">{html.escape(str(r["reasons"]))}</p></div>'

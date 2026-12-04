@@ -427,7 +427,16 @@ class ExecutionStorageTests(unittest.TestCase):
                 page = output.read_text(encoding="utf-8")
 
                 self.assertIn('style="color:#f5753f">Медвежий score: 80/100', page)
-                self.assertIn('style="color:#bcb044">Бычий score: 72/100', page)
+                self.assertNotIn("Бычий score: 72/100", page)
+
+    def test_dashboard_shows_both_scores_when_displayed_values_are_equal(self):
+        self.assertEqual(
+            report.visible_scores(70.2, 70.4),
+            [
+                ("Медвежий score", 70.2, False),
+                ("Бычий score", 70.4, True),
+            ],
+        )
 
     def test_daily_risk_is_reserved_once_and_limit_is_fail_closed(self):
         with tempfile.TemporaryDirectory() as directory:
