@@ -421,6 +421,7 @@ def bullish_candidates(
             "direction": "long",
             "strategy": strategy,
             "score": float(min(100, max(0, score))),
+            "bullish_score": float(result["bullish_score"]),
             "signal": label,
             "price": price,
             "support": result["support"],
@@ -433,7 +434,10 @@ def bullish_candidates(
         })
 
     score_threshold = settings.get("bullish_alert_threshold", 65)
-    if result["bullish_score"] >= score_threshold and result["bullish_confirmed"]:
+    bullish_score_passed = (
+        result["bullish_score"] >= score_threshold and result["bullish_confirmed"]
+    )
+    if bullish_score_passed:
         add(
             "bullish_score",
             result["bullish_score"],
@@ -460,7 +464,7 @@ def bullish_candidates(
                 + min(15, max(0, distance_pct) * 20)
                 + min(20, (result["volume_ratio"] - volume_min) * 10)
             )
-            if score >= settings.get("breakout_alert_threshold", 70):
+            if bullish_score_passed and score >= settings.get("breakout_alert_threshold", 70):
                 add(
                     "breakout",
                     score,
@@ -486,7 +490,7 @@ def bullish_candidates(
     )
     if pullback:
         score = 70 + min(20, max(0, result["rsi"] - 45) * 0.5)
-        if score >= settings.get("pullback_alert_threshold", 70):
+        if bullish_score_passed and score >= settings.get("pullback_alert_threshold", 70):
             add(
                 "pullback",
                 score,

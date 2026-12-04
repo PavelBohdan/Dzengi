@@ -40,6 +40,27 @@ def fmt(value, spec=".6g", suffix=""):
         return html.escape(str(value))
 
 
+def score_color(value, bullish):
+    try:
+        score = float(value)
+    except (TypeError, ValueError):
+        return "#9aa0aa"
+    if not math.isfinite(score):
+        return "#9aa0aa"
+
+    score = min(100.0, max(0.0, score))
+    low, middle, high = (
+        ((239, 83, 80), (255, 167, 38), (102, 187, 106))
+        if bullish
+        else ((102, 187, 106), (255, 167, 38), (239, 83, 80))
+    )
+    start, end, position = (low, middle, score / 50) if score <= 50 else (
+        middle, high, (score - 50) / 50
+    )
+    rgb = tuple(round(a + (b - a) * position) for a, b in zip(start, end))
+    return "#{:02x}{:02x}{:02x}".format(*rgb)
+
+
 def fmt_datetime(value):
     if value is None or pd.isna(value):
         return "—"
@@ -56,12 +77,11 @@ def read(query, params=()):
 
 
 def active_symbols():
-    configured = os.getenv("DZENGI_SYMBOLS", "").strip()
-    if configured:
-        symbols = [symbol.strip() for symbol in configured.split(",") if symbol.strip()]
-    else:
-        with (BASE_DIR / "config.json").open(encoding="utf-8") as file:
-            symbols = json.load(file).get("symbols", [])
+    with (BASE_DIR / "config.json").open(encoding="utf-8") as file:
+        symbols = json.load(file).get("symbols", [])
+    extra_symbols = os.getenv("DZENGI_SYMBOLS", "").strip()
+    if extra_symbols:
+        symbols.extend(symbol.strip() for symbol in extra_symbols.split(",") if symbol.strip())
     active = {unquote(str(symbol)).strip().upper() for symbol in symbols}
     if not active:
         raise ValueError("Нет активных символов в DZENGI_SYMBOLS или config.json")
@@ -112,9 +132,9 @@ def build_report():
         cards += (
             f'<div class="card"><h3>{html.escape(name)}</h3>'
             f'<p class="big">{fmt(r["price"])}</p>'
-            f'<p class="big" style="color:#ef5350">Медвежий score: '
+            f'<p class="big" style="color:{score_color(score, bullish=False)}">Медвежий score: '
             f'{fmt(score, ".0f")}/100</p>'
-            f'<p class="big" style="color:#66bb6a">Бычий score: '
+            f'<p class="big" style="color:{score_color(r.get("bullish_score"), bullish=True)}">Бычий score: '
             f'{fmt(r.get("bullish_score"), ".0f")}/100</p>'
             f'<p>{html.escape(str(r["signal"]))}</p>'
             f'<p>Подтверждён: {"да" if r["confirmed"] else "нет"} | RSI {fmt(r["rsi"], ".1f")}</p>'
@@ -311,6 +331,10 @@ th,td{{padding:9px;border-bottom:1px solid #2a2f3a;text-align:left;font-size:13p
 <h1>Dzengi Market Monitor</h1>
 <p class="muted">Обновлено: {now} | Win rate сигналов: {total['win_rate']}% (завершённых: {total['decided']}).
 Это не финансовая рекомендация.</p>
+<h2>Открытые сигналы</h2>
+<table><thead><tr><th>Символ</th><th>ТФ</th><th>Направление</th><th>Стратегия</th>
+<th>Score</th><th>Вход</th><th>Цель 1</th><th>Цель 2</th><th>Отмена</th></tr></thead>
+<tbody>{open_rows}</tbody></table>
 <h2>Активные сделки бота</h2>
 <p class="muted">Показываются только сделки, созданные ботом и сверенные с Dzengi API.</p>
 <table><thead><tr><th>Символ</th><th>Режим</th><th>Сторона</th><th>Открытый объём</th><th>Цена входа</th>
@@ -341,10 +365,6 @@ Train: {holdout['training_signals']}; holdout: {holdout['holdout_signals']};
 исход «цель/стоп»: {holdout['resolved']}; цель: {holdout_rate}.
 Интервал Уилсона показывает неопределённость малой выборки; это не гарантия
 результата на будущих данных.</p>
-<h2>Открытые сигналы</h2>
-<table><thead><tr><th>Символ</th><th>ТФ</th><th>Направление</th><th>Стратегия</th>
-<th>Score</th><th>Вход</th><th>Цель 1</th><th>Цель 2</th><th>Отмена</th></tr></thead>
-<tbody>{open_rows}</tbody></table>
 <h2>Последние результаты</h2>
 <table><thead><tr><th>Символ</th><th>ТФ</th><th>Направление</th><th>Стратегия</th>
 <th>Итог</th><th>Вход</th><th>Выход</th><th>Финал</th><th>Изм.</th>

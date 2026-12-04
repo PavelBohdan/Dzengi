@@ -49,6 +49,7 @@ def format_directional_alert(symbol: str, signal: Dict) -> str:
         f"<b>📈 Бычий сигнал {html.escape(symbol)}</b>\n"
         f"Стратегия: <b>{html.escape(signal['strategy'])}</b> | "
         f"Score: <b>{signal['score']:.0f}/100</b>\n"
+        f"Bullish score: <b>{signal['bullish_score']:.0f}/100</b>\n"
         f"Цена входа: <b>{signal['price']:.6g}</b>\n\n"
         f"Цель 1: <code>{signal['target_1']:.6g}</code>\n"
         f"Цель 2: <code>{signal['target_2']:.6g}</code>\n"

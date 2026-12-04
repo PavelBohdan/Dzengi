@@ -60,6 +60,28 @@ class BullishStrategyTests(unittest.TestCase):
         )
         self.assertIn("bullish_score", {item["strategy"] for item in candidates})
 
+    def test_strategy_signals_require_bullish_score_and_confirmation(self):
+        frame = self.base_frame(100.5, 101.6, 100.4, 101.5)
+        settings = {
+            "bullish_alert_threshold": 65,
+            "breakout_alert_threshold": 70,
+            "pullback_alert_threshold": 70,
+            "breakout_volume_ratio": 1.5,
+        }
+
+        for updates in (
+            {"bullish_score": 64.9},
+            {"bullish_confirmed": 0},
+        ):
+            with self.subTest(updates=updates):
+                candidates = bullish_candidates(
+                    frame,
+                    self.higher_timeframe(),
+                    self.result(**updates),
+                    settings,
+                )
+                self.assertEqual(candidates, [])
+
     def test_breakout_requires_closed_close_volume_and_higher_trend(self):
         frame = self.base_frame(100.5, 101.6, 100.4, 101.5)
         result = self.result()
@@ -70,6 +92,8 @@ class BullishStrategyTests(unittest.TestCase):
             {"breakout_alert_threshold": 70, "breakout_volume_ratio": 1.5},
         )
         self.assertIn("breakout", {item["strategy"] for item in candidates})
+        breakout = next(item for item in candidates if item["strategy"] == "breakout")
+        self.assertEqual(breakout["bullish_score"], result["bullish_score"])
 
         candidates_without_higher_trend = bullish_candidates(
             frame,

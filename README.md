@@ -22,7 +22,7 @@ pip install -r requirements.txt
 3. Проверь список символов:
 
 ```env
-DZENGI_SYMBOLS=BTC%2FUSD_LEVERAGE,ETH%2FUSD_LEVERAGE
+DZENGI_SYMBOLS=BTC%2FUSD_LEVERAGE,ETH%2FUSD_LEVERAGE,XRP%2FUSD
 ```
 
 4. Запусти:
@@ -31,34 +31,17 @@ DZENGI_SYMBOLS=BTC%2FUSD_LEVERAGE,ETH%2FUSD_LEVERAGE
 python monitor.py
 ```
 
-### Локальная автоматическая торговля
+`DZENGI_SYMBOLS` дополняет список из `config.json`; повторяющиеся символы
+объединяются.
 
-Торговые запросы выполняются только из локально запущенного `monitor.py`;
-GitHub Actions для торговли не используются. По умолчанию
-`AUTO_TRADING_ENABLED=false`, поэтому обычный мониторинг не отправляет ордера.
-Сначала проверь работу на demo:
+### Торговый режим
 
-1. Установи `AUTO_TRADING_ENABLED=true` и `DZENGI_TRADING_MODE=demo`.
-2. Используй demo API credentials и убедись, что URL — официальный
-   `https://demo-api-adapter.dzengi.com`.
-3. До разрешения ордеров проверь в demo семантику `stopLoss`/`takeProfit` для
-   leverage-позиций, а также `accountId` и единицы `quantity`. Пока
-   `LEVERAGE_ORDER_SEMANTICS_CONFIRMED=false`, исполнитель откажется
-   отправлять заявки. После отдельной проверки в demo можно установить этот
-   флаг в `true`.
-4. Не включай live, пока demo исполнение и защитные уровни не проверены.
-
-Размер заявки рассчитывается по риску до stop-loss, с резервом на спред и
-комиссию. Базовые лимиты: не более $1 оценочного риска на сделку и $5
-зарезервированного stop-risk за локальную календарную дату. Это не гарантия
-максимального фактического убытка: гэпы, проскальзывание, комиссии, исполнение
-за stop-ценой и ручные сделки могут превысить оценку. При неопределённом ответе
-на отправку заявка не повторяется автоматически.
-
-Live требует production URL, `ALLOW_LIVE_TRADING=true` и точной строки
-`LIVE_TRADING_CONFIRMATION=I_ACCEPT_LIVE_TRADING_RISK`. Храни ключи только в
-игнорируемом локальном `.env`; не добавляй торговые credentials или разрешающие
-флаги в GitHub Secrets/Actions.
+Монитор использует production endpoint `https://api-adapter.dzengi.com` для
+получения рыночных данных. Endpoint закреплён в коде; значение
+`DZENGI_BASE_URL` из окружения и GitHub Secrets не переопределяет его. Это важно
+для продуктов вроде ARQQ, доступных на production, но отсутствующих в demo.
+Монитор сохраняет и анализирует сигналы, но не размещает ордера. Сверка уже
+существующих сделок остаётся только читающей.
 
 HTML-дашборд показывает активные и закрытые сделки, созданные самим ботом.
 Статусы и результаты сверяются с активными позициями и историей Dzengi; ручные
@@ -148,7 +131,6 @@ python ml_experiment.py --horizon-bars 16 --min-edge-pct 0.1
 3. Добавь секреты:
    - `DZENGI_API_KEY`
    - `DZENGI_API_SECRET`
-   - `DZENGI_BASE_URL`
    - `DZENGI_SYMBOLS`
    - `DZENGI_INTERVAL`
    - `DZENGI_LIMIT`

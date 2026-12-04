@@ -2,7 +2,9 @@
   "symbols": [
     "BTC%2FUSD_LEVERAGE",
     "ETH%2FUSD_LEVERAGE",
-    "LTC%2FUSD_LEVERAGE"
+    "LTC%2FUSD_LEVERAGE",
+    "ARQQ",
+    "XRP%2FUSD"
   ],
   "interval": "5m",
   "limit": 300,
@@ -24,14 +26,14 @@
   "evaluation_horizon_bars": 16,
   "commission_pct_per_side": null,
   "slippage_pct": null,
-  "auto_trading_enabled": true,
-  "trading_mode": "demo",
-  "leverage_order_semantics_confirmed": true,
+  "auto_trading_enabled": false,
+  "trading_mode": "live",
+  "leverage_order_semantics_confirmed": false,
   "entry_order_type": "MARKET",
   "max_risk_per_trade_usd": 1.0,
   "max_daily_risk_usd": 5.0,
   "max_order_deviation_pct": 0.5,
-  "check_interval_seconds": 300,
+  "check_interval_seconds": 150,
   "run_once": false,
   "telegram_enabled": false
 }

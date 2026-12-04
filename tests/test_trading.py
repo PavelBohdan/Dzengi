@@ -345,6 +345,7 @@ class ExecutionStorageTests(unittest.TestCase):
                 report.build_report()
                 page = output.read_text(encoding="utf-8")
 
+                self.assertLess(page.index("Открытые сигналы"), page.index("Активные сделки бота"))
                 self.assertIn("Активные сделки бота", page)
                 self.assertIn("Прошедшие сделки бота", page)
                 self.assertIn("1.00 USD", page)
@@ -425,8 +426,8 @@ class ExecutionStorageTests(unittest.TestCase):
                 report.build_report()
                 page = output.read_text(encoding="utf-8")
 
-                self.assertIn('style="color:#ef5350">Медвежий score: 80/100', page)
-                self.assertIn('style="color:#66bb6a">Бычий score: 72/100', page)
+                self.assertIn('style="color:#f5753f">Медвежий score: 80/100', page)
+                self.assertIn('style="color:#bcb044">Бычий score: 72/100', page)
 
     def test_daily_risk_is_reserved_once_and_limit_is_fail_closed(self):
         with tempfile.TemporaryDirectory() as directory:

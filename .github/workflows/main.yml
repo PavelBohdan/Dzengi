@@ -42,7 +42,6 @@ jobs:
           RUN_ONCE: "true"
           DZENGI_API_KEY: ${{ secrets.DZENGI_API_KEY }}
           DZENGI_API_SECRET: ${{ secrets.DZENGI_API_SECRET }}
-          DZENGI_BASE_URL: ${{ secrets.DZENGI_BASE_URL }}
           DZENGI_SYMBOLS: ${{ secrets.DZENGI_SYMBOLS }}
           DZENGI_INTERVAL: ${{ secrets.DZENGI_INTERVAL }}
           DZENGI_LIMIT: ${{ secrets.DZENGI_LIMIT }}
