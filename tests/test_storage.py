@@ -13,6 +13,22 @@ class StorageTests(unittest.TestCase):
         self.assertLess(low, 100)
         self.assertEqual(high, 100)
 
+    def test_load_klines_returns_latest_rows_in_chronological_order(self):
+        with tempfile.TemporaryDirectory() as directory:
+            db_path = Path(directory) / "test.db"
+            with patch.object(storage, "DB_PATH", db_path):
+                storage.init_db()
+                storage.save_klines(
+                    "ARQQ",
+                    "5m",
+                    [[i, 1, 2, 0.5, 1.5, 10] for i in range(1, 5)],
+                )
+
+                rows = storage.load_klines("ARQQ", "5m", limit=2)
+
+        self.assertEqual([row[0] for row in rows], [3, 4])
+        self.assertEqual(len(rows[0]), 6)
+
     def test_completing_signal_twice_persists_one_result(self):
         with tempfile.TemporaryDirectory() as directory:
             db_path = Path(directory) / "test.db"

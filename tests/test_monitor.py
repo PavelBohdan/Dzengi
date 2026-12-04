@@ -4,9 +4,25 @@ from unittest.mock import Mock, patch
 
 import monitor
 from dzengi_client import DEFAULT_BASE_URL, DEMO_BASE_URL
+from indicators import InsufficientHistoryError
 
 
 class MonitorStartupTests(unittest.TestCase):
+    def test_merge_kline_rows_combines_cache_and_api_in_time_order(self):
+        stored = [[1, "old"], [2, "cached"], [3, "cached"]]
+        fresh = [[2, "fresh"], [4, "fresh"]]
+
+        rows = monitor.merge_kline_rows(stored, fresh)
+
+        self.assertEqual(rows, [[1, "old"], [2, "fresh"], [3, "cached"], [4, "fresh"]])
+
+    def test_insufficient_arqq_history_error_reports_available_count(self):
+        error = InsufficientHistoryError(48, 60)
+
+        self.assertEqual(error.available, 48)
+        self.assertEqual(error.required, 60)
+        self.assertIn("доступно 48 закрытых свечей", str(error))
+
     def test_monitor_uses_live_market_data_and_ignores_trading_overrides(self):
         config = {
             "symbols": ["ARQQ", "XRP%2FUSD", "DOGE%2FUSD"],

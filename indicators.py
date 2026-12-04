@@ -29,6 +29,17 @@ INTERVAL_MINUTES = {
     "1h": 60, "4h": 240, "1d": 1440, "1w": 10080,
 }
 
+
+class InsufficientHistoryError(ValueError):
+    def __init__(self, available: int, required: int):
+        self.available = available
+        self.required = required
+        super().__init__(
+            f"Недостаточно истории для анализа: доступно {available} закрытых свечей, "
+            f"требуется минимум {required}"
+        )
+
+
 CORE_WEIGHTS = {
     "trend": 0.22,
     "momentum": 0.16,
@@ -137,8 +148,9 @@ def analyze_symbol(
     recent_imbalances: Optional[Sequence[float]] = None,
 ) -> Dict[str, Any]:
     """df должен содержать только ЗАКРЫТЫЕ свечи."""
-    if len(df) < settings.get("min_history_bars", 60):
-        raise ValueError("Недостаточно истории для анализа")
+    minimum_history = int(settings.get("min_history_bars", 60))
+    if len(df) < minimum_history:
+        raise InsufficientHistoryError(len(df), minimum_history)
 
     close, volume = df["close"], df["volume"]
     last = df.iloc[-1]

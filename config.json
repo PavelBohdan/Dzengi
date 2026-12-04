@@ -10,7 +10,7 @@
   "interval": "5m",
   "limit": 300,
   "alert_threshold": 70,
-  "bullish_alert_threshold": 65,
+  "bullish_alert_threshold": 70,
   "breakout_alert_threshold": 70,
   "pullback_alert_threshold": 70,
   "breakout_lookback": 24,

@@ -25,6 +25,7 @@ from indicators import (
     closed_rows,
     finalize_bullish_score,
     finalize_score,
+    InsufficientHistoryError,
     klines_to_dataframe,
     market_bullish_context,
     market_context,
@@ -35,6 +36,7 @@ from storage import (
     has_open_signal,
     has_signal,
     init_db,
+    load_klines,
     performance_report,
     recent_book_imbalances,
     save_klines,
@@ -72,12 +74,24 @@ HIGHER_INTERVALS = {
 }
 
 
+def merge_kline_rows(stored_rows, fresh_rows):
+    rows_by_time = {int(row[0]): row for row in stored_rows}
+    rows_by_time.update({int(row[0]): row for row in fresh_rows})
+    return [rows_by_time[open_time] for open_time in sorted(rows_by_time)]
+
+
 def collect(client: DzengiClient, symbol: str, settings: dict) -> dict:
     interval = settings["interval"]
     klines = client.klines(symbol=symbol, interval=interval, limit=settings["limit"])
 
-    rows = closed_rows(klines, interval)      # только закрытые свечи
-    save_klines(symbol, interval, rows)
+    fresh_rows = closed_rows(klines, interval)      # только закрытые свечи
+    save_klines(symbol, interval, fresh_rows)
+    minimum_history = int(settings.get("min_history_bars", 60))
+    history_limit = max(int(settings["limit"]), minimum_history)
+    stored_rows = load_klines(symbol, interval, history_limit)
+    rows = merge_kline_rows(stored_rows, fresh_rows)
+    if len(rows) < minimum_history:
+        raise InsufficientHistoryError(len(rows), minimum_history)
     df = klines_to_dataframe(rows)
 
     order_book = client.order_book(symbol, limit=100)
@@ -123,6 +137,8 @@ def run_cycle(client, symbols, settings, threshold, horizon):
     for symbol in symbols:
         try:
             results.append(collect(client, symbol, settings))
+        except InsufficientHistoryError as error:
+            logger.warning("Пропуск символа %s: %s", symbol, error)
         except Exception as error:
             logger.exception("Ошибка анализа символа %s: %s", symbol, error)
 

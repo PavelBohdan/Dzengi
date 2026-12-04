@@ -1,5 +1,6 @@
 import hashlib
 import hmac
+import os
 import tempfile
 import unittest
 from decimal import Decimal
@@ -420,14 +421,34 @@ class ExecutionStorageTests(unittest.TestCase):
                     "confirmed": 1,
                     "rsi": 60,
                     "f_trend": 0.5,
+                    "f_bull_trend": 0.3,
                     "reasons": "Тест",
                 })
 
                 report.build_report()
                 page = output.read_text(encoding="utf-8")
 
-                self.assertIn('style="color:#f5753f">Медвежий score: 80/100', page)
+                self.assertIn('style="color:#ff0000">Медвежий score: 80/100', page)
                 self.assertNotIn("Бычий score: 72/100", page)
+                self.assertEqual(page.count('class="plotly-graph-div"'), 2)
+                self.assertIn('"barmode":"overlay"', page)
+
+    def test_all_scores_use_white_yellow_red_gradient(self):
+        self.assertEqual(report.score_color(0, 70), "#ffffff")
+        self.assertEqual(report.score_color(35, 70), "#ffff00")
+        self.assertEqual(report.score_color(70, 70), "#ff0000")
+        self.assertEqual(report.score_color(80, 70), "#ff0000")
+        self.assertEqual(report.score_color(65, 65), "#ff0000")
+
+    def test_dashboard_color_thresholds_follow_alert_environment_settings(self):
+        with patch.dict(
+            os.environ,
+            {"ALERT_THRESHOLD": "68", "BULLISH_ALERT_THRESHOLD": "62"},
+        ):
+            thresholds = report.score_alert_thresholds()
+
+        self.assertEqual(thresholds["alert_threshold"], 68)
+        self.assertEqual(thresholds["bullish_alert_threshold"], 62)
 
     def test_dashboard_shows_both_scores_when_displayed_values_are_equal(self):
         self.assertEqual(
@@ -435,6 +456,24 @@ class ExecutionStorageTests(unittest.TestCase):
             [
                 ("Медвежий score", 70.2, False),
                 ("Бычий score", 70.4, True),
+            ],
+        )
+
+    def test_factor_layers_draw_weaker_factor_after_stronger_factor(self):
+        layers = report.factor_layers({
+            "f_trend": 0.8,
+            "f_bull_trend": 0.3,
+            "f_momentum": 0.2,
+            "f_bull_momentum": 0.7,
+        })
+
+        self.assertEqual(
+            layers,
+            [
+                ("Тренд", 0.8, False),
+                ("Тренд", 0.3, True),
+                ("Импульс", 0.7, True),
+                ("Импульс", 0.2, False),
             ],
         )
 

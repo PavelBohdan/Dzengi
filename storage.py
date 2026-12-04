@@ -339,6 +339,19 @@ def save_klines(symbol: str, interval: str, klines: List[list]) -> None:
         )
 
 
+def load_klines(symbol: str, interval: str, limit: int) -> List[list]:
+    """Возвращает последние сохранённые свечи в хронологическом порядке."""
+    if limit <= 0:
+        raise ValueError("limit должен быть больше нуля")
+    with closing(connect()) as conn:
+        rows = conn.execute(
+            "SELECT open_time, open, high, low, close, volume FROM klines "
+            "WHERE symbol = ? AND interval = ? ORDER BY open_time DESC LIMIT ?",
+            (symbol, interval, limit),
+        ).fetchall()
+    return [list(row) for row in reversed(rows)]
+
+
 def recent_book_imbalances(symbol: str, n: int = 2) -> List[float]:
     if n <= 0:
         return []

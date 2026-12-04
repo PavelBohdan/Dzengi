@@ -29,6 +29,7 @@ BULLISH_FACTORS = [
     ("f_bull_volume", "Объём"), ("f_bull_structure", "Структура"),
     ("f_bull_orderbook", "Стакан"), ("f_bull_volatility", "Волатильность"),
 ]
+BULLISH_FACTOR_COLUMNS = {label: column for column, label in BULLISH_FACTORS}
 
 
 def fmt(value, spec=".6g", suffix=""):
@@ -40,25 +41,43 @@ def fmt(value, spec=".6g", suffix=""):
         return html.escape(str(value))
 
 
-def score_color(value, bullish):
+def score_color(value, alert_threshold):
     try:
         score = float(value)
+        threshold = float(alert_threshold)
     except (TypeError, ValueError):
         return "#9aa0aa"
-    if not math.isfinite(score):
+    if not math.isfinite(score) or not math.isfinite(threshold):
         return "#9aa0aa"
 
     score = min(100.0, max(0.0, score))
-    low, middle, high = (
-        ((239, 83, 80), (255, 167, 38), (102, 187, 106))
-        if bullish
-        else ((102, 187, 106), (255, 167, 38), (239, 83, 80))
-    )
-    start, end, position = (low, middle, score / 50) if score <= 50 else (
-        middle, high, (score - 50) / 50
+    threshold = min(100.0, max(0.01, threshold))
+    if score >= threshold:
+        return "#ff0000"
+
+    low, middle, high = (255, 255, 255), (255, 255, 0), (255, 0, 0)
+    midpoint = threshold / 2
+    start, end, position = (low, middle, score / midpoint) if score <= midpoint else (
+        middle, high, (score - midpoint) / midpoint
     )
     rgb = tuple(round(a + (b - a) * position) for a, b in zip(start, end))
     return "#{:02x}{:02x}{:02x}".format(*rgb)
+
+
+def score_alert_thresholds():
+    with (BASE_DIR / "config.json").open(encoding="utf-8") as file:
+        settings = json.load(file)
+    thresholds = {}
+    for key, env_name in (
+        ("alert_threshold", "ALERT_THRESHOLD"),
+        ("bullish_alert_threshold", "BULLISH_ALERT_THRESHOLD"),
+    ):
+        value = os.getenv(env_name, "").strip() or settings.get(key, 70)
+        threshold = float(value)
+        if not math.isfinite(threshold) or not 0 < threshold <= 100:
+            raise ValueError(f"{env_name} должен быть больше 0 и не больше 100")
+        thresholds[key] = threshold
+    return thresholds
 
 
 def visible_scores(bearish_score, bullish_score):
@@ -86,6 +105,33 @@ def visible_scores(bearish_score, bullish_score):
     if bearish_display > bullish_display:
         return [("Медвежий score", bearish_score, False)]
     return [("Бычий score", bullish_score, True)]
+
+
+def factor_layers(row):
+    layers = []
+    for bearish_column, label in FACTORS:
+        values = []
+        for column, is_bullish in (
+            (bearish_column, False),
+            (BULLISH_FACTOR_COLUMNS.get(label), True),
+        ):
+            if column is None:
+                continue
+            value = row.get(column)
+            if value is None or pd.isna(value):
+                continue
+            value = float(value)
+            if math.isfinite(value):
+                values.append((value, is_bullish))
+        layers.extend(
+            (label, value, is_bullish)
+            for value, is_bullish in sorted(
+                values,
+                key=lambda factor: factor[0],
+                reverse=True,
+            )
+        )
+    return layers
 
 
 def fmt_datetime(value):
@@ -129,6 +175,7 @@ def build_report():
     storage.init_db()
     OUTPUT_DIR.mkdir(exist_ok=True)
     active = active_symbols()
+    score_thresholds = score_alert_thresholds()
 
     snaps = read(
         "SELECT * FROM analysis_snapshots WHERE price IS NOT NULL AND f_trend IS NOT NULL "
@@ -156,14 +203,15 @@ def build_report():
     for _, r in latest.iterrows():
         name = unquote(r["symbol"])
         score = r["bearish_score"]
-        score_cards = "".join(
-            f'<p class="big" style="color:{score_color(value, bullish=is_bullish)}">'
-            f'{label}: {fmt(value, ".0f")}/100</p>'
-            for label, value, is_bullish in visible_scores(
-                score,
-                r.get("bullish_score"),
+        score_cards = ""
+        for label, value, is_bullish in visible_scores(score, r.get("bullish_score")):
+            threshold_key = (
+                "bullish_alert_threshold" if is_bullish else "alert_threshold"
             )
-        )
+            score_cards += (
+                f'<p class="big" style="color:{score_color(value, score_thresholds[threshold_key])}">'
+                f'{label}: {fmt(value, ".0f")}/100</p>'
+            )
         cards += (
             f'<div class="card"><h3>{html.escape(name)}</h3>'
             f'<p class="big">{fmt(r["price"])}</p>'
@@ -195,30 +243,33 @@ def build_report():
                           template="plotly_dark", hovermode="x unified")
         charts += f'<div class="chart">{fig.to_html(full_html=False, include_plotlyjs=False)}</div>'
 
-        values = [(label, r[col]) for col, label in FACTORS if r[col] is not None and not pd.isna(r[col])]
-        if values:
-            bar = go.Figure(go.Bar(x=[v for _, v in values], y=[l for l, _ in values], orientation="h",
-                                   marker_color="#ef5350"))
-            bar.update_layout(title=f"{name}: вклад факторов (0–1)", height=330,
-                              template="plotly_dark", xaxis=dict(range=[0, 1]))
-            charts += f'<div class="chart">{bar.to_html(full_html=False, include_plotlyjs=False)}</div>'
-        bullish_values = [
-            (label, r[col])
-            for col, label in BULLISH_FACTORS
-            if col in r.index and r[col] is not None and not pd.isna(r[col])
-        ]
-        if bullish_values:
-            bar = go.Figure(go.Bar(
-                x=[value for _, value in bullish_values],
-                y=[label for label, _ in bullish_values],
-                orientation="h",
-                marker_color="#66bb6a",
-            ))
+        layers = factor_layers(r)
+        if layers:
+            bar = go.Figure()
+            shown_legends = set()
+            for label, value, is_bullish in layers:
+                direction = "Бычьи факторы" if is_bullish else "Медвежьи факторы"
+                bar.add_trace(go.Bar(
+                    x=[value],
+                    y=[label],
+                    orientation="h",
+                    name=direction,
+                    legendgroup=direction,
+                    showlegend=direction not in shown_legends,
+                    marker=dict(
+                        color="#66bb6a" if is_bullish else "#ef5350",
+                        opacity=0.85,
+                    ),
+                    hovertemplate=f"{label}: %{{x:.2f}}<extra>{direction}</extra>",
+                ))
+                shown_legends.add(direction)
             bar.update_layout(
-                title=f"{name}: бычьи факторы (0–1)",
-                height=330,
+                title=f"{name}: медвежьи и бычьи факторы (0–1)",
+                height=380,
                 template="plotly_dark",
                 xaxis=dict(range=[0, 1]),
+                barmode="overlay",
+                bargap=0.35,
             )
             charts += f'<div class="chart">{bar.to_html(full_html=False, include_plotlyjs=False)}</div>'
 
