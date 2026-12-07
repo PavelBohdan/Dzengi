@@ -39,7 +39,7 @@ jobs:
 
       - name: Run monitor
         env:
-          RUN_ONCE: "false"
+          RUN_ONCE: "true"
           DZENGI_API_KEY: ${{ secrets.DZENGI_API_KEY }}
           DZENGI_API_SECRET: ${{ secrets.DZENGI_API_SECRET }}
           DZENGI_SYMBOLS: ${{ secrets.DZENGI_SYMBOLS }}
